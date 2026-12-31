@@ -41,8 +41,8 @@ import androidx.media3.ui.SubtitleView;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.7";
-    static final int VERSION_CODE = 21;
+    static final String VERSION = "3.8";
+    static final int VERSION_CODE = 22;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -1030,8 +1030,9 @@ public class MainActivity extends Activity {
             }
         });
         videoFrame.setOnTouchListener((v, e) -> gd.onTouchEvent(e));
-        pagePlayer.addView(videoFrame, lpM(-1, 0, 6));
-        ((LinearLayout.LayoutParams) videoFrame.getLayoutParams()).weight = 1;
+        // v3.8: em retrato o player tem altura da proporção do vídeo
+        // (16:9 até saber o tamanho real), não estica pra tela toda.
+        pagePlayer.addView(videoFrame, lpM(-1, dp(220), 6));
     }
 
     ImageButton iconBtn(int res, String desc, int sizeDp, boolean primary) {
@@ -1382,6 +1383,17 @@ public class MainActivity extends Activity {
         }
         int fw = videoFrame.getWidth(), fh = videoFrame.getHeight();
         int vw = videoW > 0 ? videoW : 16, vh = videoH > 0 ? videoH : 9;
+        if (!fullscreen && !inPip) {
+            float ratio = Math.max(0.5f, Math.min(2.4f, (float) vw / vh));
+            int wantH = Math.round(fw / ratio);
+            LinearLayout.LayoutParams clp =
+                    (LinearLayout.LayoutParams) videoFrame.getLayoutParams();
+            if (clp != null && (clp.weight != 0 || Math.abs(fh - wantH) > 2)) {
+                clp.weight = 0; clp.height = wantH; clp.width = -1;
+                videoFrame.setLayoutParams(clp);
+                fh = wantH;
+            }
+        }
         int[] sz = videoSurfaceSize(fw, fh, vw, vh, aspectMode);
         if (videoSurface != null) {
             FrameLayout.LayoutParams cur =
@@ -1723,7 +1735,7 @@ public class MainActivity extends Activity {
                     (LinearLayout.LayoutParams) videoFrame.getLayoutParams();
             if (flp != null) {
                 flp.topMargin = fullscreen ? 0 : dp(6);
-                flp.width = -1; flp.height = 0; flp.weight = 1;
+                flp.width = -1; flp.height = fullscreen ? 0 : dp(220); flp.weight = fullscreen ? 1 : 0;
                 videoFrame.setLayoutParams(flp);
             }
             videoFrame.requestLayout();

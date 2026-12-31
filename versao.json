@@ -1,1 +1,1 @@
-{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Correcao urgente: v3.6 crashava na abertura (listener no videoFrame antes de criar). Abertura defensiva. Redesign premium mantido.", "versionCode": 21, "versionName": "3.7"}
+{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Player em retrato com altura da proporcao do video (16:9), sem esticar nem cortar as laterais. Tela cheia mantida.", "versionCode": 22, "versionName": "3.8"}

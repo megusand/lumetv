@@ -157,3 +157,15 @@ vez para `libs/`, que fica fora do repositório).
   prefere variante HLS (.m3u8) e troca pra melhor fonte, não pra próxima.
 - Tela cheia preenche a tela (cover, sem barras laterais) e o overlay
   encolhe em paisagem (ícones menores, margens seguras).
+
+## v3.5 (31/12/2026)
+- Tela não apaga enquanto toca (FLAG_KEEP_SCREEN_ON tocando/buffer/
+  reconectando; limpa ao pausar/parar).
+- Proporção padrão **Ajustar** (vídeo inteiro, nada cortado — o cover
+  da v3.4 cortava). Botão no overlay alterna Ajustar/Preencher/
+  Esticar, persistido.
+- Ao vivo: diagnóstico no log a cada queda (buffer, banda estimada,
+  formato, tempo tocando e entre quedas); começa em FHD em vez de 4K
+  quando há variante; queda repetida desce um degrau de qualidade;
+  reconexão mais espaçada (2/3/5/8/12/15s), keep-alive e UA
+  alternativo nas tentativas avançadas.

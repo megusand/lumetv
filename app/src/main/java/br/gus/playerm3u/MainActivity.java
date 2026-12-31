@@ -30,6 +30,7 @@ import androidx.media3.datasource.*;
 import androidx.media3.exoplayer.*;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.SubtitleView;
 
@@ -40,7 +41,7 @@ import androidx.media3.ui.SubtitleView;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.4";
+    static final String VERSION = "3.5";
     static final int VERSION_CODE = 18;
 
     // Paleta v1.6: navy profundo + lima (inspiração: apps de TV polidos,
@@ -444,7 +445,8 @@ public class MainActivity extends Activity {
     Button typeAllBtn, typeLiveBtn, typeVodBtn, typeMovieBtn, typeSeriesBtn, seriesBackBtn;
     LinearLayout headerBar, tabsBar, playerRow, playerRow2, seekRow, iconRowView;
     ImageButton[] overlayIconBtns;
-    ImageButton fsBtn, pipBtn, qualityBtn, subMenuBtn, liveCapBtn;
+    ImageButton fsBtn, pipBtn, qualityBtn, subMenuBtn, liveCapBtn, aspectBtn;
+    int aspectMode = 0; // v3.5: 0=Ajustar (nada cortado) 1=Preencher 2=Esticar
     Button fsExitBtn;
     SeekBar seekBar; TextView timeCur, timeLeft; boolean seeking = false;
     boolean fullscreen = false;
@@ -476,6 +478,9 @@ public class MainActivity extends Activity {
     int liveReconnects = 0; // v3.3: reconexões seguidas do ao vivo
     boolean reconnectPending = false; // v3.4: ENDED+erro não duplicam
     long readySince = 0; // v3.4: só zera contador após tocar estável
+    // v3.5 diagnóstico do ao vivo
+    long lastDropAt = 0, playStartAt = 0; int dropCountSession = 0;
+    DefaultBandwidthMeter bandwidthMeter;
     boolean backfillRunning = false;
     final Handler handler = new Handler(Looper.getMainLooper());
     Runnable retryTask;
@@ -583,6 +588,7 @@ public class MainActivity extends Activity {
         installCrashHandler();
         initDb();
         capSize = prefs.getFloat("capSize", 22);
+        aspectMode = prefs.getInt("aspectMode", 0);
         logBuf.append(prefs.getString("logs", ""));
         String prevCrash = prefs.getString("lastCrash", "");
         if (!prevCrash.isEmpty()) {
@@ -872,6 +878,7 @@ public class MainActivity extends Activity {
         subMenuBtn = iconBtn(R.drawable.ic_subtitles, "Legendas", 44, false);
         liveCapBtn = iconBtn(R.drawable.ic_transcribe, "Transcrição", 44, false);
         pipBtn = iconBtn(R.drawable.ic_pip, "Picture in picture", 44, false);
+        aspectBtn = iconBtn(R.drawable.ic_aspect, "Proporção da imagem", 44, false);
         fsBtn = iconBtn(R.drawable.ic_fullscreen, "Tela cheia", 44, false);
         favPlayerBtn.setOnClickListener(v -> { pokeControls();
             if (currentCh == null) { toast("Toca algo primeiro"); return; }
@@ -880,6 +887,7 @@ public class MainActivity extends Activity {
         qualityBtn.setOnClickListener(v -> { pokeControls(); pickVariant(); });
         subMenuBtn.setOnClickListener(v -> { pokeControls(); subtitleMenu(); });
         liveCapBtn.setOnClickListener(v -> { pokeControls(); transcriptionDialog(); });
+        aspectBtn.setOnClickListener(v -> { pokeControls(); cycleAspect(); });
         pipBtn.setOnClickListener(v -> enterPip());
         fsBtn.setOnClickListener(v -> toggleFullscreen());
         TextView liveBadge = tv("", 12, ON_ACCENT);
@@ -902,7 +910,7 @@ public class MainActivity extends Activity {
         // Botões com peso: dividem a largura disponível em qualquer tela/
         // fonte, alvo de toque >=48dp em telas comuns e NENHUM cortado.
         overlayIconBtns = new ImageButton[]{favPlayerBtn, qualityBtn, subMenuBtn,
-                liveCapBtn, pipBtn, fsBtn};
+                liveCapBtn, aspectBtn, pipBtn, fsBtn};
         for (ImageButton b : overlayIconBtns) {
             LinearLayout.LayoutParams bp = lpW(0, dp(52), 1); bp.leftMargin = dp(2);
             b.setMinimumWidth(dp(44)); b.setMinimumHeight(dp(52));
@@ -1021,6 +1029,64 @@ public class MainActivity extends Activity {
         syncFavIcon();
     }
 
+    /** v3.5: tela não apaga enquanto toca (nem em buffer/reconexão). */
+    void updateKeepScreenOn() {
+        boolean on = player != null && currentCh != null
+                && (player.isPlaying()
+                    || player.getPlaybackState() == Player.STATE_BUFFERING
+                    || reconnectPending);
+        if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (videoFrame != null) videoFrame.setKeepScreenOn(on);
+    }
+
+    String aspectLabel() {
+        return aspectMode == 1 ? "Preencher" : aspectMode == 2 ? "Esticar" : "Ajustar";
+    }
+
+    void cycleAspect() {
+        aspectMode = (aspectMode + 1) % 3;
+        prefs.edit().putInt("aspectMode", aspectMode).apply();
+        toast("Imagem: " + aspectLabel()
+                + (aspectMode == 0 ? " (nada cortado)" : aspectMode == 1 ? " (corta as bordas)" : " (deforma)"));
+        log("Player: proporção=" + aspectLabel());
+        adjustVideoSize();
+    }
+
+    /** v3.5: qualidade estimada pelo nome da variante (4=4K … 1=SD). */
+    int qualityRank(Ch c) {
+        String n = c == null || c.name == null ? "" : c.name.toLowerCase(Locale.ROOT);
+        if (n.contains("4k") || n.contains("2160") || n.contains("uhd")) return 4;
+        if (n.contains("fhd") || n.contains("1080") || n.contains("full hd")) return 3;
+        if (n.contains("sd") || n.contains("480") || n.contains("360")) return 1;
+        return 2; // HD/720/sem marca
+    }
+
+    String diagLive(String motivo) {
+        long now = System.currentTimeMillis();
+        long bufferedMs = -1; String fmt = "?";
+        if (player != null) {
+            try { bufferedMs = Math.max(0, player.getBufferedPosition() - player.getCurrentPosition()); }
+            catch (Exception ignored) {}
+            try {
+                Format vf = player.getVideoFormat();
+                if (vf != null) fmt = vf.width + "x" + vf.height
+                        + (vf.bitrate > 0 ? " " + (vf.bitrate / 1000) + "kbps" : "");
+            } catch (Exception ignored) {}
+        }
+        long bw = bandwidthMeter != null ? bandwidthMeter.getBitrateEstimate() : 0;
+        return "Diag ao vivo: motivo=" + motivo
+                + " canal=" + (currentCh != null ? currentCh.name : "?")
+                + " qualidadeRank=" + qualityRank(currentCh)
+                + " formato=" + fmt
+                + " bufferMs=" + bufferedMs
+                + " bandaEstimadaKbps=" + (bw > 0 ? bw / 1000 : -1)
+                + " tocouMs=" + (readySince > 0 ? now - readySince : -1)
+                + " desdeUltimaQuedaMs=" + (lastDropAt > 0 ? now - lastDropAt : -1)
+                + " quedasSessao=" + dropCountSession
+                + " reconexoesSeguidas=" + liveReconnects;
+    }
+
     void ensurePlayer() {
         if (player != null) return;
         DefaultTrackSelector selector = new DefaultTrackSelector(this);
@@ -1037,13 +1103,16 @@ public class MainActivity extends Activity {
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(15000, 50000, 2500, 5000)
                 .build();
+        bandwidthMeter = new DefaultBandwidthMeter.Builder(this).build();
         player = new ExoPlayer.Builder(this)
                 .setTrackSelector(selector)
                 .setLoadControl(loadControl)
+                .setBandwidthMeter(bandwidthMeter)
                 .build();
         if (videoSurface != null) player.setVideoSurfaceView(videoSurface);
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int state) {
+                updateKeepScreenOn();
                 if (state == Player.STATE_BUFFERING) {
                     showStatus("Carregando…", TEXT, false);
                     pokeControls();
@@ -1083,6 +1152,7 @@ public class MainActivity extends Activity {
                 }
             }
             @Override public void onIsPlayingChanged(boolean isPlaying) {
+                updateKeepScreenOn();
                 playPauseBtn.setImageResource(isPlaying ? R.drawable.ic_pause : R.drawable.ic_play);
                 if (isPlaying) pokeControls(); else { handler.removeCallbacks(hideControlsTask); setControlsVisible(true); }
                 if (!isPlaying) saveProgress(true);
@@ -1216,10 +1286,12 @@ public class MainActivity extends Activity {
             if (fw <= 0 || fh <= 0) return;
             float ratio = (float) videoW / videoH;
             int w, h;
-            if (fullscreen) {
-                // v3.4: tela cheia preenche a tela (cover): escala pela
-                // maior dimensão e corta o excesso no centro — sem as
-                // barras pretas laterais do print do Gus.
+            // v3.5: padrão Ajustar — vídeo inteiro dentro da tela, NADA
+            // cortado (o cover da v3.4 cortava e o Gus reclamou de novo).
+            // Preencher = cover (corta bordas); Esticar = deforma.
+            if (aspectMode == 2) {
+                w = fw; h = fh;
+            } else if (aspectMode == 1) {
                 float scale = Math.max((float) fw / videoW, (float) fh / videoH);
                 w = Math.round(videoW * scale); h = Math.round(videoH * scale);
             } else {
@@ -1245,6 +1317,10 @@ public class MainActivity extends Activity {
         reconnectPending = true;
         if (retryTask != null) handler.removeCallbacks(retryTask);
         liveReconnects++;
+        dropCountSession++;
+        log(diagLive(motivo));
+        lastDropAt = System.currentTimeMillis();
+        updateKeepScreenOn();
         if (liveReconnects > 12) {
             reconnectPending = false;
             markHealth(currentCh, 2);
@@ -1255,8 +1331,8 @@ public class MainActivity extends Activity {
             liveReconnects = 0;
             return;
         }
-        int wait = Math.min(15, 1 << Math.min(4, liveReconnects - 1)); // 1,2,4,8,15…
-        boolean trocaFonte = liveReconnects % 3 == 0;
+        int wait = new int[]{2,3,5,8,12,15}[Math.min(5, liveReconnects - 1)]; // v3.5: sem martelar o servidor
+        boolean trocaFonte = liveReconnects >= 2; // v3.5: tenta fonte mais leve cedo
         showStatus("Reconectando… (" + liveReconnects + ")", WARN, false);
         log("Player: ao vivo caiu (" + motivo + "), reconectando em " + wait
                 + "s (tentativa " + liveReconnects + "/12"
@@ -1271,8 +1347,23 @@ public class MainActivity extends Activity {
                 // da fila (que podia ser justamente a pior).
                 List<Ch> vars = variantsOf(alvo);
                 if (vars.size() > 1) {
+                    // v3.5: queda repetida em 4K/FHD costuma ser banda —
+                    // desce um degrau de qualidade antes de insistir.
+                    int curRank = qualityRank(alvo);
                     Ch next = null;
-                    for (Ch v : vars) if (!v.url.equals(alvo.url)) { next = v; break; }
+                    if (curRank > 1) {
+                        int bestRank = 0;
+                        for (Ch v : vars) {
+                            int r = qualityRank(v);
+                            if (!v.url.equals(alvo.url) && r < curRank && r > bestRank
+                                    && v.health != 2) { next = v; bestRank = r; }
+                        }
+                        if (next != null) log("Player: descendo qualidade rank "
+                                + curRank + " -> " + bestRank + " (" + next.name + ")");
+                    }
+                    if (next == null && liveReconnects % 3 == 0)
+                        for (Ch v : vars) if (!v.url.equals(alvo.url)
+                                && qualityRank(v) <= curRank) { next = v; break; }
                     if (next == null) next = alvo;
                     next.variants = vars.size();
                     next.fav = alvo.fav;
@@ -1297,6 +1388,7 @@ public class MainActivity extends Activity {
         reconnectPending = false;
         if (retryBtn != null) retryBtn.setVisibility(View.GONE);
         if (player != null) player.stop();
+        updateKeepScreenOn();
         caption.setText(""); caption.setVisibility(View.GONE); if (subtitleView != null) subtitleView.setCues(null);
         if (byUser) {
             nowPlaying.setText("Parado.");
@@ -1311,6 +1403,7 @@ public class MainActivity extends Activity {
         saveProgress(true);
         handler.removeCallbacks(tickTask);
         if (retryTask != null) handler.removeCallbacks(retryTask);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (player != null) { player.release(); player = null; }
         super.onDestroy();
     }
@@ -1357,7 +1450,7 @@ public class MainActivity extends Activity {
         iconRowView.post(() -> {
             int wDp = (int) (iconRowView.getWidth()
                     / getResources().getDisplayMetrics().density);
-            int pad = Math.max(0, (wDp - 420) / 2);
+            int pad = Math.max(0, (wDp - 490) / 2);
             iconRowView.setPadding(dp(pad), 0, dp(pad), 0);
         });
     }
@@ -4267,6 +4360,14 @@ public class MainActivity extends Activity {
                     best.fav = c.fav;
                     c = best;
                 }
+                // v3.5: 4K no celular derruba por banda; se há FHD do
+                // mesmo canal, começa nele (4K continua no menu Qualidade).
+                if (qualityRank(c) == 4) {
+                    for (Ch v : vars) if (qualityRank(v) == 3 && v.health != 2) {
+                        log("Player: começando em FHD em vez de 4K (banda): " + v.name);
+                        v.variants = vars.size(); v.fav = c.fav; c = v; break;
+                    }
+                }
             }
         }
         saveProgress(true);
@@ -4303,6 +4404,7 @@ public class MainActivity extends Activity {
         if (retryBtn != null) retryBtn.setVisibility(View.GONE);
         Map<String, String> headers = new HashMap<>();
         headers.put("Accept", "*/*");
+        headers.put("Connection", "keep-alive");
         try {
             URL u = new URL(c.url);
             String origin = u.getProtocol() + "://" + u.getHost()
@@ -4313,13 +4415,20 @@ public class MainActivity extends Activity {
         log("Player: abrindo " + c.name + " [" + maskUrl(c.url)
                 + "] via ExoPlayer com cabeçalhos " + headers.keySet());
         try {
+            // v3.5: se o servidor derruba sempre, troca a identidade
+            // nas reconexões avançadas (alguns limitam por UA).
+            String ua = liveReconnects >= 8 ? "okhttp/4.12.0"
+                    : liveReconnects >= 4 ? "VLC/3.0.20 LibVLC/3.0.20"
+                    : "Mozilla/5.0 (Linux; Android 14; SM-A155M) AppleWebKit/537.36 "
+                            + "(KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36";
+            if (liveReconnects >= 4) log("Player: reconexão com UA alternativo ("
+                    + (liveReconnects >= 8 ? "okhttp" : "VLC") + ")");
             DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
-                    .setUserAgent("Mozilla/5.0 (Linux; Android 14; SM-A155M) AppleWebKit/537.36 "
-                            + "(KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
+                    .setUserAgent(ua)
                     .setDefaultRequestProperties(headers)
                     .setAllowCrossProtocolRedirects(true)
-                    .setConnectTimeoutMs(12000)
-                    .setReadTimeoutMs(15000);
+                    .setConnectTimeoutMs(10000)
+                    .setReadTimeoutMs(20000);
             DefaultDataSource.Factory dataSourceFactory =
                     new DefaultDataSource.Factory(this, httpFactory);
             androidx.media3.exoplayer.source.MediaSource mediaSource =
@@ -4336,6 +4445,8 @@ public class MainActivity extends Activity {
                 }
             }
             player.play();
+            playStartAt = System.currentTimeMillis();
+            updateKeepScreenOn();
             final Ch playingCh = c;
             handler.postDelayed(() -> {
                 if (currentCh == playingCh && player != null && player.isPlaying()

@@ -1,1 +1,1 @@
-{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Atualizacao pelo versao.json, igual ao Constela, sem depender de release. Correcao de compatibilidade com Android novo.", "versionCode": 3, "versionName": "1.2"}
+{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Importacao de lista M3U mais robusta (redirects, Xtream, erros explicados), aba Logs com copiar/compartilhar e interface refeita.", "versionCode": 4, "versionName": "1.3"}

@@ -1,1 +1,1 @@
-{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Corrige crash da v1.8 na abertura (PlayerView removido), legenda sobre o video e registro de crash nos Logs.", "versionCode": 10, "versionName": "1.8.1"}
+{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Listas grandes sem teto de 40 MB (leitura em fluxo, ate 512 MB), ZIP com varias .m3u/.m3u8 e .m3u8 como lista ou stream unico.", "versionCode": 11, "versionName": "1.8.2"}

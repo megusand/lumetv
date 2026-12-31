@@ -16,7 +16,7 @@ import java.nio.charset.Charset;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.regex.*;
-import java.util.zip.GZIPInputStream;
+import java.util.zip.*;
 import androidx.media3.common.*;
 import androidx.media3.common.text.*;
 import androidx.media3.datasource.*;
@@ -27,14 +27,14 @@ import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.SubtitleView;
 
 /**
- * LumeTV v1.8.1 — player M3U pessoal, foco em legenda.
+ * LumeTV v1.8.2 — player M3U pessoal, foco em legenda.
  * Redesign: navy profundo + lima, cards com logo, saúde do canal visível.
  * Sem lista embutida: os links são do usuário e ficam só no aparelho.
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "1.8.1";
-    static final int VERSION_CODE = 10;
+    static final String VERSION = "1.8.2";
+    static final int VERSION_CODE = 11;
 
     // Paleta v1.6: navy profundo + lima (inspiração: apps de TV polidos,
     // sem copiar marca/asset de ninguém). Lima só no que importa: ação,
@@ -84,7 +84,9 @@ public class MainActivity extends Activity {
 
     static class ParseResult {
         List<Ch> channels = new ArrayList<>();
-        int lines, extinf, urls, skipped, groups;
+        int lines, extinf, urls, skipped, groups, duplicates, hlsVariants, hlsSegments;
+        boolean hlsStream;
+        long bytes;
         String firstContent = "";
     }
 
@@ -1195,7 +1197,7 @@ public class MainActivity extends Activity {
         gp.setOnClickListener(v -> importFromPaste(pasteIn.getText().toString()));
         pageInsert.addView(gp, lpM(-1, -2, 10));
 
-        Button gf = btn("📂 Abrir arquivo .m3u do celular", false);
+        Button gf = btn("📂 Abrir arquivo .m3u / .m3u8 / .zip do celular", false);
         gf.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1316,9 +1318,10 @@ public class MainActivity extends Activity {
             u = "https://" + u;
             log("Importar: link sem esquema, assumindo https://");
         }
-        // Link direto de um canal só (.m3u8/.ts/.mp4) não é lista: vira 1 canal.
+        // .m3u8 pode ser lista de canais OU stream HLS único: baixa e distingue no parse.
+        // Link direto de um canal só (.ts/.mp4) não é lista: vira 1 canal.
         String path = u.split("\\?")[0].toLowerCase();
-        if ((path.endsWith(".m3u8") || path.endsWith(".ts") || path.endsWith(".mp4"))
+        if ((path.endsWith(".ts") || path.endsWith(".mp4"))
                 && !u.toLowerCase().contains("get.php")) {
             String name = "Canal direto";
             try {
@@ -1343,10 +1346,24 @@ public class MainActivity extends Activity {
         log("Importar: baixando " + maskUrl(url));
         new Thread(() -> {
             try {
-                String text = download(url);
-                ParseResult r = parse(text);
-                logParse("download", r, text);
-                runOnUiThread(() -> { setBusy(false, null); applyImport(r, text, "link"); });
+                ParseResult r = downloadParse(url);
+                logParse("download", r, r.firstContent);
+                if (r.hlsStream && r.extinf == 0) {
+                    log("Importar: .m3u8 é stream HLS único (variantes=" + r.hlsVariants
+                            + ", segmentos=" + r.hlsSegments + "), não lista — vira 1 canal");
+                    String nm = guessName(url, 1);
+                    ParseResult one = new ParseResult();
+                    Ch ch = new Ch(nm, "Direto", url); ch.refreshKey();
+                    one.channels.add(ch); one.urls = 1; r = one;
+                } else if (url.toLowerCase().split("\\?")[0].endsWith(".m3u8")) {
+                    log("Importar: .m3u8 é lista de canais (" + r.channels.size() + " canais)");
+                }
+                final ParseResult fr = r;
+                runOnUiThread(() -> { setBusy(false, null); applyImport(fr, fr.firstContent, "link"); });
+            } catch (OutOfMemoryError e) {
+                log("Importar: ERRO memória insuficiente pra lista desse tamanho");
+                runOnUiThread(() -> { setBusy(false, null);
+                    setInsertStatus("Lista grande demais pra memória do aparelho 😢\nDivide em partes menores e importa uma de cada vez (elas somam).", ERR); });
             } catch (Exception e) {
                 log("Importar: ERRO no download: " + e.getClass().getSimpleName() + ": " + e.getMessage());
                 runOnUiThread(() -> {
@@ -1380,10 +1397,68 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+
+    static void mergeInto(ParseResult total, ParseResult r) {
+        Set<String> seen = new HashSet<>();
+        for (Ch c : total.channels) seen.add(c.url);
+        for (Ch c : r.channels) {
+            if (seen.add(c.url)) total.channels.add(c); else total.duplicates++;
+        }
+        total.lines += r.lines; total.extinf += r.extinf; total.urls += r.urls;
+        total.skipped += r.skipped; total.duplicates += r.duplicates; total.bytes += r.bytes;
+        if (total.firstContent.isEmpty()) total.firstContent = r.firstContent;
+        Set<String> g = new HashSet<>();
+        for (Ch c : total.channels) g.add(c.group);
+        total.groups = g.size();
+    }
+
+    /** ZIP com várias .m3u/.m3u8: importa todas somando, log por arquivo. */
+    ParseResult parseZip(InputStream rawIn, String label) throws IOException {
+        ParseResult total = new ParseResult();
+        ZipInputStream zin = new ZipInputStream(new BufferedInputStream(rawIn, 65536));
+        ZipEntry e; int files = 0, ignored = 0;
+        while ((e = zin.getNextEntry()) != null) {
+            String en = e.getName();
+            String low = en.toLowerCase();
+            if (e.isDirectory()) continue;
+            if (!(low.endsWith(".m3u") || low.endsWith(".m3u8"))) {
+                ignored++;
+                log("ZIP: ignorado (não é lista): " + en);
+                continue;
+            }
+            files++;
+            runOnUiThread(() -> setInsertStatus(label + "… lendo " + en + " 📦", MUTED));
+            // Não fechar o zin: parseReader lê até o fim da entrada atual.
+            CountingInputStream cin = new CountingInputStream(zin);
+            BufferedReader br = new BufferedReader(
+                    new InputStreamReader(cin, Charset.forName("UTF-8")), 65536);
+            ParseResult r = parseReader(br, null);
+            r.bytes = cin.count;
+            if (r.hlsStream && r.extinf == 0) {
+                log("ZIP: " + en + " é stream HLS único (sem endereço tocável no arquivo), pulado");
+                continue;
+            }
+            log("ZIP: " + en + " — " + r.channels.size() + " canais, " + r.bytes + " bytes, duplicados=" + r.duplicates);
+            mergeInto(total, r);
+            if (total.channels.size() > MAX_CHANNELS)
+                throw new IOException("canais demais no ZIP (mais de " + MAX_CHANNELS + ") — divide em partes menores.");
+            if (total.bytes > MAX_LIST_BYTES)
+                throw new IOException("ZIP grande demais descompactado (mais de 512 MB) — divide em partes menores.");
+        }
+        log("ZIP: " + files + " listas lidas, " + ignored + " arquivos ignorados, total "
+                + total.channels.size() + " canais");
+        if (files == 0) total.firstContent = "ZIP sem nenhuma .m3u/.m3u8 dentro";
+        return total;
+    }
+
+    static boolean isZipMagic(byte[] b) {
+        return b.length >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4;
+    }
+
     void logParse(String source, ParseResult r, String text) {
         log("Parse (" + source + "): linhas=" + r.lines + " EXTINF=" + r.extinf
                 + " urls=" + r.urls + " canais=" + r.channels.size()
-                + " grupos=" + r.groups + " ignoradas=" + r.skipped);
+                + " grupos=" + r.groups + " ignoradas=" + r.skipped + " duplicados=" + r.duplicates);
         if (r.channels.isEmpty()) {
             String kind = sniffKind(text);
             log("Parse: NENHUM canal. Conteúdo parece: " + kind
@@ -1415,7 +1490,7 @@ public class MainActivity extends Activity {
     }
 
     /** Download com redirects manuais (inclui http<->https), UA de navegador e gzip. */
-    String download(String urlStr) throws Exception {
+    ParseResult downloadParse(String urlStr) throws Exception {
         String current = urlStr;
         for (int hop = 0; hop <= 8; hop++) {
             HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
@@ -1446,19 +1521,26 @@ public class MainActivity extends Activity {
             }
             InputStream in = c.getInputStream();
             if ("gzip".equalsIgnoreCase(c.getContentEncoding())) in = new GZIPInputStream(in);
-            byte[] bytes = readBytes(in, 40 * 1024 * 1024);
-            c.disconnect();
-            log("Download: " + bytes.length + " bytes recebidos");
             String charset = "UTF-8";
             if (type != null) {
                 Matcher m = Pattern.compile("charset=([\\w-]+)").matcher(type);
                 if (m.find()) charset = m.group(1);
             }
-            try {
-                return new String(bytes, Charset.forName(charset));
-            } catch (Exception e) {
-                return new String(bytes, "UTF-8");
+            Charset cs;
+            try { cs = Charset.forName(charset); } catch (Exception e) { cs = Charset.forName("UTF-8"); }
+            PushbackInputStream pb = new PushbackInputStream(new BufferedInputStream(in, 65536), 4);
+            byte[] magic = new byte[4]; int mn = pb.read(magic);
+            if (mn > 0) pb.unread(magic, 0, mn);
+            ParseResult r;
+            if (isZipMagic(magic)) {
+                log("Download: conteúdo é ZIP, lendo listas de dentro");
+                r = parseZip(pb, "Baixando ZIP");
+            } else {
+                r = parseStream(pb, cs, "Baixando e lendo a lista");
             }
+            c.disconnect();
+            log("Download+parse em fluxo: " + r.bytes + " bytes, " + r.channels.size() + " canais");
+            return r;
         }
         throw new IOException("redirects demais (loop?)");
     }
@@ -1474,7 +1556,7 @@ public class MainActivity extends Activity {
         int n;
         while ((n = in.read(buf)) > 0) {
             out.write(buf, 0, n);
-            if (out.size() > cap) throw new IOException("lista grande demais (>40 MB)");
+            if (out.size() > cap) throw new IOException("conteúdo grande demais (>" + (cap/1024/1024) + " MB)");
         }
         in.close();
         return out.toByteArray();
@@ -1486,15 +1568,54 @@ public class MainActivity extends Activity {
     }
 
     // ---------- Parser M3U robusto ----------
+    static final long MAX_LIST_BYTES = 512L * 1024 * 1024;
+    static final int MAX_CHANNELS = 400000;
+
+    static class CountingInputStream extends FilterInputStream {
+        long count = 0;
+        CountingInputStream(InputStream in) { super(in); }
+        public int read() throws IOException { int b = super.read(); if (b >= 0) count++; return b; }
+        public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len); if (n > 0) { count += n; if (count > MAX_LIST_BYTES) throw new IOException("lista grande demais (mais de 512 MB) — divide em partes menores."); } return n;
+        }
+    }
+
+    interface ProgressCb { void onProgress(long bytes, int lines, int channels); }
+
+    ParseResult parseStream(InputStream rawIn, Charset cs, String label) throws IOException {
+        CountingInputStream cin = new CountingInputStream(new BufferedInputStream(rawIn, 65536));
+        BufferedReader br = new BufferedReader(new InputStreamReader(cin, cs), 65536);
+        ParseResult r = parseReader(br, (bytes, lines, chs) -> {
+            long mb = cin.count / (1024 * 1024);
+            runOnUiThread(() -> setInsertStatus(label + "… " + mb + " MB lidos, "
+                    + chs + " canais até agora 📺", MUTED));
+        });
+        r.bytes = cin.count;
+        br.close();
+        return r;
+    }
+
     static ParseResult parse(String text) {
+        if (text == null) return new ParseResult();
+        try { return parseReader(new BufferedReader(new StringReader(text)), null); }
+        catch (IOException e) { return new ParseResult(); }
+    }
+
+    static ParseResult parseReader(BufferedReader br, ProgressCb cb) throws IOException {
         ParseResult r = new ParseResult();
-        if (text == null) return r;
-        String clean = text.replace("\uFEFF", "");
         String name = null, grp = "Sem grupo", extGrp = null, lang = "", country = "", logo = "";
+        boolean pendingVariant = false, sawTargetDuration = false;
         Set<String> groups = new HashSet<>();
-        for (String raw : clean.split("\\r?\\n")) {
-            String l = raw.trim();
+        Set<String> seenUrls = new HashSet<>();
+        String raw;
+        long lastProgress = 0;
+        while ((raw = br.readLine()) != null) {
+            String l = raw.replace("\uFEFF", "").trim();
             r.lines++;
+            if (cb != null && r.lines - lastProgress >= 20000) {
+                lastProgress = r.lines;
+                cb.onProgress(0, r.lines, r.channels.size());
+            }
             if (l.isEmpty()) continue;
             if (r.firstContent.isEmpty())
                 r.firstContent = l.length() > 90 ? l.substring(0, 90) + "…" : l;
@@ -1515,23 +1636,39 @@ public class MainActivity extends Activity {
             } else if (low.startsWith("#extgrp:")) {
                 extGrp = l.substring(8).trim();
                 if (extGrp.isEmpty()) extGrp = null;
+            } else if (low.startsWith("#ext-x-stream-inf")) {
+                r.hlsVariants++; pendingVariant = true; continue;
+            } else if (low.startsWith("#ext-x-targetduration") || low.startsWith("#ext-x-media-sequence")) {
+                sawTargetDuration = true; continue;
             } else if (l.startsWith("#")) {
-                // #EXTM3U, #EXTVLCOPT, #KODIPROP etc.: ignora, mantém nome pendente
                 continue;
             } else if (isUrl(l)) {
+                String pathOnly = l.split("\\?")[0].toLowerCase();
+                boolean segmentLike = pathOnly.endsWith(".ts") || pathOnly.endsWith(".m4s")
+                        || pathOnly.endsWith(".aac") || pathOnly.endsWith(".mp4");
+                if (pendingVariant || (name == null && segmentLike && sawTargetDuration)) {
+                    // variante/segmento de um stream HLS único, não é canal da lista
+                    if (segmentLike) r.hlsSegments++;
+                    pendingVariant = false;
+                    continue;
+                }
+                pendingVariant = false;
                 r.urls++;
-                String n = name;
-                if (n == null) n = guessName(l, r.channels.size() + 1);
-                Ch ch = new Ch(n, grp, l.replace(" ", "%20"));
-                ch.lang = lang;
-                ch.country = country;
-                ch.logo = logo;
-                ch.refreshKey();
-                r.channels.add(ch);
-                lang = "";
-                country = "";
-                logo = "";
-                groups.add(grp);
+                String url = l.replace(" ", "%20");
+                if (!seenUrls.add(url)) { r.duplicates++; }
+                else {
+                    if (r.channels.size() >= MAX_CHANNELS)
+                        throw new IOException("lista com canais demais (mais de " + MAX_CHANNELS
+                                + ") — memória do aparelho não aguenta; divide a lista em partes menores.");
+                    String n = name;
+                    if (n == null) n = guessName(l, r.channels.size() + 1);
+                    Ch ch = new Ch(n, grp, url);
+                    ch.lang = lang; ch.country = country; ch.logo = logo;
+                    ch.refreshKey();
+                    r.channels.add(ch);
+                    groups.add(grp);
+                }
+                lang = ""; country = ""; logo = "";
                 name = null;
                 grp = extGrp != null ? extGrp : "Sem grupo";
             } else {
@@ -1539,6 +1676,7 @@ public class MainActivity extends Activity {
             }
         }
         r.groups = groups.size();
+        r.hlsStream = r.extinf == 0 && (r.hlsVariants > 0 || r.hlsSegments > 0 || sawTargetDuration);
         return r;
     }
 
@@ -1651,9 +1789,25 @@ public class MainActivity extends Activity {
     }
 
     void savePlaylist(String rawText) {
-        try (FileOutputStream out = openFileOutput("playlist.m3u", MODE_PRIVATE)) {
-            out.write(rawText.getBytes("UTF-8"));
-            log("Lista salva no aparelho (" + rawText.length() + " caracteres)");
+        // Escrita em fluxo: não monta a lista inteira numa String só quando
+        // ela já está em memória como canais (listas de centenas de MB).
+        try (BufferedWriter w = new BufferedWriter(new OutputStreamWriter(
+                openFileOutput("playlist.m3u", MODE_PRIVATE), "UTF-8"), 65536)) {
+            if (rawText != null && rawText.length() < 1024 && channels.isEmpty()) {
+                w.write(rawText);
+            } else {
+                w.write("#EXTM3U\n");
+                for (Ch c : channels) {
+                    String g = c.group == null ? "Sem grupo" : c.group.replace("\"", "'").replace("\n", " ");
+                    String n = c.name == null ? "Canal" : c.name.replace("\n", " ");
+                    w.write("#EXTINF:-1 group-title=\"" + g + "\"");
+                    if (c.lang != null && !c.lang.isEmpty()) w.write(" tvg-language=\"" + c.lang.replace("\"", "'") + "\"");
+                    if (c.country != null && !c.country.isEmpty()) w.write(" tvg-country=\"" + c.country.replace("\"", "'") + "\"");
+                    if (c.logo != null && !c.logo.isEmpty()) w.write(" tvg-logo=\"" + c.logo.replace("\"", "'") + "\"");
+                    w.write("," + n + "\n" + c.url + "\n");
+                }
+            }
+            log("Lista salva no aparelho (" + channels.size() + " canais, escrita em fluxo)");
         } catch (Exception e) {
             log("Salvar lista: ERRO " + e);
         }
@@ -1662,17 +1816,17 @@ public class MainActivity extends Activity {
     void loadSaved() {
         try {
             File f = new File(getFilesDir(), "playlist.m3u");
-            String text = null;
-            if (f.exists()) {
-                text = new String(readBytes(new FileInputStream(f), 40 * 1024 * 1024), "UTF-8");
+            if (f.exists() && f.length() > 0) {
+                ParseResult r = parseStream(new FileInputStream(f), Charset.forName("UTF-8"), "Carregando lista salva");
+                channels = r.channels;
+                log("Lista salva carregada: " + channels.size() + " canais (" + r.bytes + " bytes)");
             } else {
                 String old = prefs.getString("playlist", "");
-                if (!old.isEmpty()) { text = old; savePlaylist(old); log("Lista antiga migrada do armazenamento anterior"); }
-            }
-            if (text != null && !text.isEmpty()) {
-                ParseResult r = parse(text);
-                channels = r.channels;
-                log("Lista salva carregada: " + channels.size() + " canais");
+                if (!old.isEmpty()) {
+                    channels = parse(old).channels;
+                    savePlaylist(serializePlaylist());
+                    log("Lista antiga migrada do armazenamento anterior: " + channels.size() + " canais");
+                }
             }
         } catch (Exception e) {
             log("Carregar lista salva: ERRO " + e);
@@ -2030,12 +2184,31 @@ public class MainActivity extends Activity {
             setBusy(true, "Lendo o arquivo…");
             new Thread(() -> {
                 try {
-                    String text = new String(readBytes(
-                            getContentResolver().openInputStream(d.getData()),
-                            40 * 1024 * 1024), "UTF-8");
-                    ParseResult r = parse(text);
-                    logParse("arquivo", r, text);
-                    runOnUiThread(() -> { setBusy(false, null); applyImport(r, text, "arquivo"); });
+                    InputStream in = getContentResolver().openInputStream(d.getData());
+                    if (in == null) throw new IOException("não consegui abrir o arquivo");
+                    PushbackInputStream pb = new PushbackInputStream(new BufferedInputStream(in, 65536), 4);
+                    byte[] magic = new byte[4]; int mn = pb.read(magic);
+                    if (mn > 0) pb.unread(magic, 0, mn);
+                    ParseResult r;
+                    if (isZipMagic(magic)) {
+                        log("Arquivo: ZIP detectado, importando todas as .m3u/.m3u8 de dentro");
+                        r = parseZip(pb, "Lendo o ZIP");
+                    } else {
+                        r = parseStream(pb, Charset.forName("UTF-8"), "Lendo o arquivo");
+                        if (r.hlsStream && r.extinf == 0) {
+                            log("Arquivo: .m3u8 é stream HLS único (variantes=" + r.hlsVariants
+                                    + ", segmentos=" + r.hlsSegments + ") sem endereço tocável — nada importado");
+                            r.channels.clear();
+                            r.firstContent = "stream HLS único (.m3u8 de um canal só, sem link) — cola o link dele no campo de link";
+                        }
+                    }
+                    log("Arquivo: " + r.bytes + " bytes lidos em fluxo");
+                    logParse("arquivo", r, r.firstContent);
+                    runOnUiThread(() -> { setBusy(false, null); applyImport(r, r.firstContent, "arquivo"); });
+                } catch (OutOfMemoryError e) {
+                    log("Arquivo: ERRO memória insuficiente pra lista desse tamanho");
+                    runOnUiThread(() -> { setBusy(false, null);
+                        setInsertStatus("Arquivo grande demais pra memória do aparelho 😢\nDivide a lista em partes menores e importa uma de cada vez (elas somam).", ERR); });
                 } catch (Exception e) {
                     log("Arquivo: ERRO " + e);
                     runOnUiThread(() -> {

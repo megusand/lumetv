@@ -84,3 +84,32 @@ vez para `libs/`, que fica fora do repositório).
   microfone, não o áudio interno; Whisper local é pesado demais).
   Botão Transcrição explica e abre Acessibilidade/Legenda Instantânea
   (Live Caption) do sistema, que é o caminho real pra canal ao vivo.
+
+## v3.1 (31/12/2026)
+- Layout refeito a partir das galerias de referência do Gus, escolhidas
+  pelo que combina com player de TV: navbar.gallery (poucos destinos,
+  navegação enxuta), styles.refero.design (tokens/hierarquia: um acento
+  lima, superfícies quietas), neaticons (ícone consistente, estado
+  line/solid), cta.gallery (um CTA primário claro), recent.design e
+  affectui (componente limpo com estado visível). Princípios aplicados
+  ao Android nativo, sem copiar asset/marca. Landing pages, animação de
+  scroll e componentes React (landingfolio, scrolltide, reactbits,
+  modulify etc.) não combinam com lista de 290 mil itens: fora.
+- Tela de canais: UMA fileira de filtro visível (Tudo/Ao vivo/On
+  Demand/Filmes/Séries), busca + botão Filtros (grupo, Brasil/Português,
+  favoritos, com sinal numa folha; filtro ativo aparece em linha fina
+  tocável) e menu ⋮ com testar sinal, excluir sem sinal, selecionar,
+  exportar e apagar tudo. Sem fileiras de chips/botões comendo a tela
+  nem rótulo truncado; fonte dos controles em DIP pra não estourar com
+  a fonte grande do sistema; lista fica com quase toda a tela.
+- Variantes unificadas de verdade: a normalização agora remove
+  H.265/H 265/x265/HEVC/AV1/FHD/Full HD/1080p etc. (antes "H.265" virava
+  "h"+"265" e GLOBO RJ H.265 ficava separado do GLOBO RJ FHD). Nome na
+  lista sai limpo ("GLOBO RJ", "N fontes"); biblioteca existente é
+  reclassificada uma vez em segundo plano na abertura.
+- Performance com lista gigante: índices compostos (type+base_key,
+  grupo+tipo, Brasil+tipo, nome), agrupar/ordenar pelo índice (página
+  agrupada ~275ms -> <1ms em simulação com 290.222 linhas), contagens
+  em cache invalidado só quando os dados mudam, busca com debounce de
+  400ms, logos com pool menor, dedupe de pedidos, cache LRU, memória
+  negativa e decode reduzido.

@@ -90,6 +90,6 @@ public class MainActivity extends Activity{
  void checkUpdates(){new Thread(()->{try{HttpURLConnection c=(HttpURLConnection)new URL("https://api.github.com/repos/megusand/lumetv/releases/latest").openConnection();c.setRequestProperty("Accept","application/vnd.github+json");c.setRequestProperty("User-Agent","LumeTV");
   BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),"UTF-8"));StringBuilder sb=new StringBuilder();String l;while((l=r.readLine())!=null)sb.append(l);
   String json=sb.toString();Matcher tm=Pattern.compile("\"tag_name\"\\s*:\\s*\"v?([0-9.]+)\"").matcher(json);Matcher um=Pattern.compile("\"browser_download_url\"\\s*:\\s*\"([^\"]+\\.apk)\"").matcher(json);
-  if(tm.find()&&um.find()){String tag=tm.group(1),url=um.group(1);String cur="1.0";if(!tag.equals(cur))runOnUiThread(()->new AlertDialog.Builder(this).setTitle("Nova versão do LumeTV ✨").setMessage("Saiu a versão "+tag+" (a tua é "+cur+"). Baixar e atualizar?").setPositiveButton("Baixar", (d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)))).setNegativeButton("Depois",null).show());}
+  if(tm.find()&&um.find()){String tag=tm.group(1),url=um.group(1);String cur="1.1";if(!tag.equals(cur))runOnUiThread(()->new AlertDialog.Builder(this).setTitle("Nova versão do LumeTV ✨").setMessage("Saiu a versão "+tag+" (a tua é "+cur+"). Baixar e atualizar?").setPositiveButton("Baixar", (d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)))).setNegativeButton("Depois",null).show());}
  }catch(Exception e){}}).start();}
 }

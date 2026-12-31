@@ -194,3 +194,16 @@ vez para `libs/`, que fica fora do repositório).
   0; na 2ª queda seguida tenta a saída HLS (.m3u8) do mesmo canal
   (painéis Xtream costumam servir os dois) antes de descer qualidade.
 - VERSION_CODE interno corrigido (estava 18 com manifesto 19).
+
+## v3.8/v3.9 (31/12/2026)
+- v3.8: player em retrato com altura da proporção do vídeo (não estica
+  pra tela toda); tela cheia mantida.
+- v3.9: Chromecast com SDK oficial (play-services-cast-framework
+  22.0.0 + AndroidX/mediarouter declarados no POM dele; recursos dos
+  AARs deduplicados em tools/dedupe_res.py). Receiver padrão
+  CC1AD845 (sem registro no Cast Developer Console). Botão Cast no
+  topo e no player, seletor de TV na mesma rede, enviar URL real
+  (não espelha tela), título/capa (tvg-logo), play/pause/seek/volume,
+  posição sincronizada ao conectar/desconectar. Ao vivo .ts tenta a
+  saída HLS (.m3u8) do painel; MKV/token/cabeçalho especial pode ser
+  recusado pelo receiver — erro explicado na tela e no log.

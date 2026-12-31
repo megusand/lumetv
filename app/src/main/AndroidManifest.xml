@@ -1,10 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="br.gus.playerm3u" android:versionCode="22" android:versionName="3.8">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="br.gus.playerm3u" android:versionCode="23" android:versionName="3.9">
 <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
 <uses-permission android:name="android.permission.INTERNET"/>
 <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+<queries><package android:name="com.google.android.gms.policy_cast_dynamite"/></queries>
 <application android:label="LumeTV" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="true" android:allowBackup="true">
 <activity android:name=".MainActivity" android:exported="true" android:supportsPictureInPicture="true" android:resizeableActivity="true" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout">
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
-</activity><provider android:name=".UpdateProvider" android:authorities="br.gus.playerm3u.files" android:exported="false" android:grantUriPermissions="true"/></application></manifest>
+</activity><provider android:name=".UpdateProvider" android:authorities="br.gus.playerm3u.files" android:exported="false" android:grantUriPermissions="true"/><meta-data android:name="com.google.android.gms.version" android:value="@integer/google_play_services_version"/>
+<meta-data android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME" android:value="br.gus.playerm3u.CastOptionsProvider"/>
+<activity android:name="com.google.android.gms.common.api.GoogleApiActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false"/>
+<receiver android:name="com.google.android.gms.cast.framework.media.MediaIntentReceiver" android:exported="false"/>
+<service android:name="com.google.android.gms.cast.framework.ReconnectionService" android:exported="false"/>
+<service android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
+<receiver android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver" android:exported="false"/>
+<service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" android:exported="false"/>
+</application></manifest>

@@ -32,6 +32,62 @@ fetch_aar exifinterface "androidx/exifinterface/exifinterface" 1.3.6
 fetch_jar guava "https://repo1.maven.org/maven2/com/google/guava/guava/33.0.0-android/guava-33.0.0-android.jar"
 fetch_jar collection "https://dl.google.com/dl/android/maven2/androidx/collection/collection/1.2.0/collection-1.2.0.jar"
 fetch_jar annotation "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation/1.3.0/annotation-1.3.0.jar"
+
+# --- Google Cast (v3.9): SDK oficial + AndroidX/mediarouter que ele exige.
+# Versões = as declaradas no POM do cast-framework 22.0.0 (mínimas testadas
+# pelo Google). Sem isso: NoClassDefFoundError igual ao PlayerView na v1.8.
+CAST_DEPS="
+androidx.appcompat appcompat 1.0.0
+androidx.arch.core core-runtime 2.0.0
+androidx.asynclayoutinflater asynclayoutinflater 1.0.0
+androidx.coordinatorlayout coordinatorlayout 1.0.0
+androidx.core core 1.0.0
+androidx.cursoradapter cursoradapter 1.0.0
+androidx.customview customview 1.0.0
+androidx.documentfile documentfile 1.0.0
+androidx.drawerlayout drawerlayout 1.0.0
+androidx.fragment fragment 1.0.0
+androidx.interpolator interpolator 1.0.0
+androidx.legacy legacy-support-core-ui 1.0.0
+androidx.legacy legacy-support-core-utils 1.0.0
+androidx.lifecycle lifecycle-livedata 2.0.0
+androidx.lifecycle lifecycle-livedata-core 2.0.0
+androidx.lifecycle lifecycle-runtime 2.0.0
+androidx.lifecycle lifecycle-viewmodel 2.0.0
+androidx.loader loader 1.0.0
+androidx.localbroadcastmanager localbroadcastmanager 1.0.0
+androidx.media media 1.6.0
+androidx.mediarouter mediarouter 1.6.0
+androidx.palette palette 1.0.0
+androidx.print print 1.0.0
+androidx.recyclerview recyclerview 1.1.0
+androidx.slidingpanelayout slidingpanelayout 1.0.0
+androidx.swiperefreshlayout swiperefreshlayout 1.0.0
+androidx.vectordrawable vectordrawable 1.0.0
+androidx.vectordrawable vectordrawable-animated 1.0.0
+androidx.versionedparcelable versionedparcelable 1.0.0
+androidx.viewpager viewpager 1.0.0
+com.google.android.datatransport transport-api 3.0.0
+com.google.android.datatransport transport-backend-cct 3.1.3
+com.google.android.datatransport transport-runtime 3.1.3
+com.google.android.gms play-services-base 18.5.0
+com.google.android.gms play-services-basement 18.4.0
+com.google.android.gms play-services-cast 22.0.0
+com.google.android.gms play-services-cast-framework 22.0.0
+com.google.android.gms play-services-flags 18.1.0
+com.google.android.gms play-services-tasks 18.2.0
+com.google.firebase firebase-encoders-json 18.0.0
+"
+echo "$CAST_DEPS" | while read -r grp name ver; do
+  [ -n "$name" ] || continue
+  fetch_aar "$name" "$(echo "$grp" | tr . /)/$name" "$ver"
+done
+fetch_jar arch-core-common "https://dl.google.com/dl/android/maven2/androidx/arch/core/core-common/2.0.0/core-common-2.0.0.jar"
+fetch_jar concurrent-futures "https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures/1.1.0/concurrent-futures-1.1.0.jar"
+fetch_jar lifecycle-common "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-common/2.0.0/lifecycle-common-2.0.0.jar"
+fetch_jar firebase-encoders "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders/17.0.0/firebase-encoders-17.0.0.jar"
+fetch_jar firebase-encoders-proto "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders-proto/16.0.0/firebase-encoders-proto-16.0.0.jar"
+
 # Recursos (strings) do ExoPlayer: necessários pro R$string dele existir.
 rm -rf "$LIBS/res-exoplayer"; mkdir -p "$LIBS/res-exoplayer"
 for aar in media3-exoplayer media3-ui; do
@@ -42,14 +98,30 @@ done
 
 rm -rf "$OUT"; mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex" "$SRC/res/values"
 echo '<resources/>' > "$SRC/res/values/strings.xml"
-# Compila recursos do app + strings do ExoPlayer num pacote só.
-mkdir -p "$OUT/res-merged"
+# Recursos: app + ExoPlayer + AARs do Cast, cada um compilado separado
+# (values/ duplicados entre AARs quebram se mesclar numa pasta só).
+mkdir -p "$OUT/res-merged" "$OUT/res-zips"
 cp -r "$SRC/res/"* "$OUT/res-merged/"
 cp -r "$LIBS/res-exoplayer/"* "$OUT/res-merged/"
-"$BT/aapt2" compile --dir "$OUT/res-merged" -o "$OUT/res.zip"
-"$BT/aapt2" link -o "$OUT/base.apk" -I "$AJ" --manifest "$SRC/AndroidManifest.xml" \
+"$BT/aapt2" compile --dir "$OUT/res-merged" -o "$OUT/res-zips/app.zip"
+CAST_PKGS=""
+echo "$CAST_DEPS" | while read -r grp name ver; do
+  [ -n "$name" ] || continue
+  [ "$name" = "appcompat-resources" ] && continue # res duplicado do appcompat
+  if unzip -l "$LIBS/$name.aar" 'res/*' >/dev/null 2>&1; then
+    rm -rf "$OUT/tmp-aar"; mkdir -p "$OUT/tmp-aar"
+    unzip -oq "$LIBS/$name.aar" 'res/*' -d "$OUT/tmp-aar" || true
+    if [ -d "$OUT/tmp-aar/res" ] && [ -n "$(ls -A "$OUT/tmp-aar/res")" ]; then
+      python3 tools/dedupe_res.py "$OUT/tmp-aar/res" "$OUT/res-seen.txt"
+      "$BT/aapt2" compile --dir "$OUT/tmp-aar/res" -o "$OUT/res-zips/$name.zip"
+    fi
+  fi
+done
+CAST_PKGS="androidx.appcompat:androidx.appcompat.resources:androidx.arch.core:androidx.asynclayoutinflater:androidx.coordinatorlayout:androidx.core:androidx.cursoradapter:androidx.customview:androidx.documentfile:androidx.drawerlayout:androidx.fragment:androidx.interpolator:androidx.legacy.coreui:androidx.legacy.coreutils:androidx.lifecycle:androidx.lifecycle.livedata:androidx.lifecycle.livedata.core:androidx.lifecycle.viewmodel:androidx.loader:androidx.localbroadcastmanager:androidx.media:androidx.mediarouter:androidx.palette:androidx.print:androidx.recyclerview:androidx.slidingpanelayout:androidx.swiperefreshlayout:androidx.vectordrawable:androidx.versionedparcelable:androidx.viewpager:com.google.android.datatransport:com.google.android.datatransport.backend.cct:com.google.android.datatransport.runtime:com.google.android.gms.base:com.google.android.gms.cast:com.google.android.gms.cast.framework:com.google.android.gms.common:com.google.android.gms.flags:com.google.android.gms.tasks:com.google.firebase.encoders.json"
+"$BT/aapt2" link --auto-add-overlay -o "$OUT/base.apk" -I "$AJ" --manifest "$SRC/AndroidManifest.xml" \
   -A "$SRC/assets" --java "$OUT/gen" \
-  --extra-packages androidx.media3.exoplayer:androidx.media3.ui "$OUT/res.zip"
+  --extra-packages "androidx.media3.exoplayer:androidx.media3.ui:$CAST_PKGS" \
+  "$OUT/res-zips/core.zip" "$OUT/res-zips/appcompat.zip" "$OUT/res-zips/coordinatorlayout.zip" "$OUT/res-zips/media.zip" "$OUT/res-zips/mediarouter.zip" "$OUT/res-zips/play-services-basement.zip" "$OUT/res-zips/play-services-base.zip" "$OUT/res-zips/play-services-cast.zip" "$OUT/res-zips/play-services-cast-framework.zip" "$OUT/res-zips/recyclerview.zip" "$OUT/res-zips/app.zip"
 find "$SRC/java" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 CP="$AJ:$(echo "$LIBS"/jars/*.jar | tr ' ' ':')"
 javac -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d "$OUT/classes" @"$OUT/sources.txt"

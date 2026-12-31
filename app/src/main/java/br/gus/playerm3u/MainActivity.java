@@ -33,6 +33,20 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.SubtitleView;
+import androidx.mediarouter.media.MediaRouteSelector;
+import androidx.mediarouter.media.MediaRouter;
+import com.google.android.gms.cast.CastDevice;
+import com.google.android.gms.cast.CastMediaControlIntent;
+import com.google.android.gms.cast.MediaInfo;
+import com.google.android.gms.cast.MediaLoadRequestData;
+import com.google.android.gms.cast.MediaMetadata;
+import com.google.android.gms.cast.MediaSeekOptions;
+import com.google.android.gms.cast.MediaStatus;
+import com.google.android.gms.cast.framework.CastContext;
+import com.google.android.gms.cast.framework.CastSession;
+import com.google.android.gms.cast.framework.SessionManagerListener;
+import com.google.android.gms.cast.framework.media.RemoteMediaClient;
+import com.google.android.gms.common.images.WebImage;
 
 /**
  * LumeTV v3.3 — player M3U pessoal, foco em legenda.
@@ -41,8 +55,8 @@ import androidx.media3.ui.SubtitleView;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.8";
-    static final int VERSION_CODE = 22;
+    static final String VERSION = "3.9";
+    static final int VERSION_CODE = 23;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -447,7 +461,11 @@ public class MainActivity extends Activity {
     Button typeAllBtn, typeLiveBtn, typeVodBtn, typeMovieBtn, typeSeriesBtn, seriesBackBtn;
     LinearLayout headerBar, tabsBar, playerRow, playerRow2, seekRow, iconRowView;
     ImageButton[] overlayIconBtns;
-    ImageButton fsBtn, pipBtn, qualityBtn, subMenuBtn, liveCapBtn, aspectBtn;
+    ImageButton fsBtn, pipBtn, qualityBtn, subMenuBtn, liveCapBtn, aspectBtn, castBtn, headerCastBtn;
+    // v3.9 Chromecast (SDK oficial, Default Media Receiver CC1AD845)
+    CastContext castContext; MediaRouter mediaRouter; MediaRouteSelector castSelector;
+    CastSession castSession; String castDeviceName = ""; boolean castLoading = false;
+    final MediaRouter.Callback castRouteCb = new MediaRouter.Callback() {};
     int aspectMode = 0; // v3.5: 0=Ajustar (nada cortado) 1=Preencher 2=Esticar
     Button fsExitBtn;
     SeekBar seekBar; TextView timeCur, timeLeft; boolean seeking = false;
@@ -626,6 +644,14 @@ public class MainActivity extends Activity {
         header.addView(ver);
         View spacer = new View(this);
         header.addView(spacer, lpW(0, 1, 1));
+        headerCastBtn = new ImageButton(this);
+        headerCastBtn.setImageResource(R.drawable.ic_cast);
+        headerCastBtn.setContentDescription("Transmitir para TV (Chromecast)");
+        headerCastBtn.setColorFilter(Color.WHITE);
+        headerCastBtn.setBackground(rounded(SURFACE2, 6));
+        headerCastBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
+        headerCastBtn.setOnClickListener(v -> castDialog());
+        header.addView(headerCastBtn, lp(dp(52), dp(40)));
         headerUpdateBtn = btn("↻", false);
         headerUpdateBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 17);
         headerUpdateBtn.setPadding(dp(10), dp(2), dp(10), dp(2));
@@ -687,6 +713,7 @@ public class MainActivity extends Activity {
         try { if (totalChannels == 0) goNav(4); else goNav(0); }
         catch (Exception e) { log("Abertura: navegação inicial falhou: " + e); try { show(pageChannels); } catch (Exception ignored) {} }
         try { refresh(); } catch (Exception e) { log("Abertura: refresh falhou: " + e); }
+        try { initCast(); } catch (Exception e) { log("Cast: init falhou: " + e); }
         try { checkUpdates(false); } catch (Exception e) { log("Abertura: checagem de atualização falhou: " + e); }
     }
 
@@ -885,6 +912,7 @@ public class MainActivity extends Activity {
             if (currentCh != null && currentCh.type != TYPE_LIVE) { seekBy(10000); toast("+10s"); }
             else zap(1); });
         playPauseBtn.setOnClickListener(v -> {
+            if (isCasting()) { remoteToggle(); pokeControls(); return; }
             if (player == null || currentCh == null) { toast("Escolhe um canal na Biblioteca"); return; }
             if (player.isPlaying()) player.pause(); else player.play();
             pokeControls();
@@ -939,7 +967,10 @@ public class MainActivity extends Activity {
             public void onStartTrackingTouch(SeekBar sb) { seeking = true; pokeControls(); }
             public void onStopTrackingTouch(SeekBar sb) {
                 seeking = false;
-                if (player != null && player.getDuration() > 0) {
+                if (isCasting()) {
+                    long dur = remoteDuration();
+                    if (dur > 0) remoteSeek(dur * sb.getProgress() / 1000);
+                } else if (player != null && player.getDuration() > 0) {
                     player.seekTo(player.getDuration() * sb.getProgress() / 1000);
                     saveProgress(true);
                 }
@@ -961,6 +992,7 @@ public class MainActivity extends Activity {
         pipBtn = iconBtn(R.drawable.ic_pip, "Picture in picture", 44, false);
         aspectBtn = iconBtn(R.drawable.ic_aspect, "Proporção da imagem", 44, false);
         fsBtn = iconBtn(R.drawable.ic_fullscreen, "Tela cheia", 44, false);
+        castBtn = iconBtn(R.drawable.ic_cast, "Transmitir para TV (Chromecast)", 44, false);
         favPlayerBtn.setOnClickListener(v -> { pokeControls();
             if (currentCh == null) { toast("Toca algo primeiro"); return; }
             toggleFav(currentCh); syncFavIcon();
@@ -971,6 +1003,7 @@ public class MainActivity extends Activity {
         aspectBtn.setOnClickListener(v -> { pokeControls(); cycleAspect(); });
         pipBtn.setOnClickListener(v -> enterPip());
         fsBtn.setOnClickListener(v -> toggleFullscreen());
+        castBtn.setOnClickListener(v -> { pokeControls(); castDialog(); });
         TextView liveBadge = tv("", 12, ON_ACCENT);
         liveBadge.setTypeface(null, Typeface.BOLD);
         liveBadge.setBackground(rounded(ACCENT, 999));
@@ -991,7 +1024,7 @@ public class MainActivity extends Activity {
         // Botões com peso: dividem a largura disponível em qualquer tela/
         // fonte, alvo de toque >=48dp em telas comuns e NENHUM cortado.
         overlayIconBtns = new ImageButton[]{favPlayerBtn, qualityBtn, subMenuBtn,
-                liveCapBtn, aspectBtn, pipBtn, fsBtn};
+                liveCapBtn, aspectBtn, castBtn, pipBtn, fsBtn};
         for (ImageButton b : overlayIconBtns) {
             LinearLayout.LayoutParams bp = lpW(0, dp(52), 1); bp.leftMargin = dp(2);
             b.setMinimumWidth(dp(44)); b.setMinimumHeight(dp(52));
@@ -1531,6 +1564,7 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(tickTask);
         if (retryTask != null) handler.removeCallbacks(retryTask);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        try { if (mediaRouter != null) mediaRouter.removeCallback(castRouteCb); } catch (Exception ignored) {}
         if (player != null) { player.release(); player = null; }
         super.onDestroy();
     }
@@ -1637,6 +1671,7 @@ public class MainActivity extends Activity {
     }
 
     void tick() {
+        if (isCasting() && currentCh != null) { tickCast(); return; }
         if (player == null || currentCh == null) return;
         long pos = player.getCurrentPosition();
         long dur = player.getDuration();
@@ -1653,7 +1688,9 @@ public class MainActivity extends Activity {
     }
 
     void seekBy(long delta) {
-        if (player == null || currentCh == null || currentCh.type == TYPE_LIVE) return;
+        if (currentCh == null || currentCh.type == TYPE_LIVE) return;
+        if (isCasting()) { remoteSeek(Math.max(0, remotePosition() + delta)); return; }
+        if (player == null) return;
         long dur = player.getDuration();
         long target = Math.max(0, player.getCurrentPosition() + delta);
         if (dur > 0) target = Math.min(target, dur - 1000);
@@ -4639,6 +4676,7 @@ public class MainActivity extends Activity {
     void startPlayback() {
         Ch c = currentCh;
         if (c == null) return;
+        if (isCasting()) { loadOnCast(c, c.type != TYPE_LIVE ? savedProgress(c.url) : 0); return; }
         ensurePlayer();
         caption.setText(""); caption.setVisibility(View.GONE); if (subtitleView != null) subtitleView.setCues(null); cueEvents = 0; lastCueLog = 0; emptyCueEvents = 0; cueSamplesLogged = 0; lastTrackLogSig = "";
         showStatus(liveReconnects > 0 ? "Reconectando… (" + liveReconnects + ")"
@@ -4705,6 +4743,331 @@ public class MainActivity extends Activity {
             if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
             log("Player: ERRO ao abrir: " + e);
         }
+    }
+
+    // ---------- v3.9 Chromecast ----------
+    void initCast() {
+        castContext = CastContext.getSharedInstance(this);
+        mediaRouter = MediaRouter.getInstance(this);
+        castSelector = new MediaRouteSelector.Builder()
+                .addControlCategory(CastMediaControlIntent.categoryForCast("CC1AD845"))
+                .build();
+        // descoberta ativa enquanto o app está aberto (botão mostra estado)
+        mediaRouter.addCallback(castSelector, castRouteCb,
+                MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
+        castContext.getSessionManager().addSessionManagerListener(
+                new SessionManagerListener<CastSession>() {
+            public void onSessionStarting(CastSession s) {
+                log("Cast: conectando…"); showStatus("Conectando na TV…", TEXT, false);
+            }
+            public void onSessionStarted(CastSession s, String id) { onCastConnected(s); }
+            public void onSessionResuming(CastSession s, String id) { log("Cast: retomando…"); }
+            public void onSessionResumed(CastSession s, boolean wasSuspended) { onCastConnected(s); }
+            public void onSessionResumeFailed(CastSession s, int err) {
+                log("Cast: retomada falhou (" + err + ")"); castSession = null; syncCastUi();
+            }
+            public void onSessionEnding(CastSession s) { saveCastProgress(); }
+            public void onSessionEnded(CastSession s, int err) {
+                long pos = remotePosition();
+                log("Cast: sessão encerrada (" + err + "), posição=" + fmtTime(pos));
+                castSession = null; castDeviceName = ""; syncCastUi();
+                showStatus("Desconectado da TV", TEXT, true);
+                // volta pro celular na mesma posição
+                if (currentCh != null && currentCh.type != TYPE_LIVE && pos > 0) {
+                    ensurePlayer(); startPlaybackLocalAt(pos);
+                } else if (currentCh != null) {
+                    startPlayback();
+                }
+            }
+            public void onSessionStartFailed(CastSession s, int err) {
+                log("Cast: conexão falhou (" + err + ")");
+                showStatus("Não consegui conectar na TV (" + err + ")", ERR, true);
+                castSession = null; syncCastUi();
+            }
+            public void onSessionSuspended(CastSession s, int reason) {
+                log("Cast: sessão suspensa (" + reason + ")");
+            }
+        }, CastSession.class);
+        CastSession cur = castContext.getSessionManager().getCurrentCastSession();
+        if (cur != null && cur.isConnected()) onCastConnected(cur);
+        log("Cast: SDK pronto (receiver padrão CC1AD845, sem registro)");
+        syncCastUi();
+    }
+
+    boolean isCasting() { return castSession != null && castSession.isConnected(); }
+
+    void onCastConnected(CastSession s) {
+        castSession = s;
+        try {
+            CastDevice d = s.getCastDevice();
+            castDeviceName = d != null ? d.getFriendlyName() : "TV";
+        } catch (Exception e) { castDeviceName = "TV"; }
+        log("Cast: conectado em " + castDeviceName);
+        showStatus("Transmitindo para " + castDeviceName, OK, true);
+        RemoteMediaClient rmc = s.getRemoteMediaClient();
+        if (rmc != null) rmc.registerCallback(new RemoteMediaClient.Callback() {
+            @Override public void onStatusUpdated() { syncCastUi(); }
+            @Override public void onMetadataUpdated() { syncCastUi(); }
+        });
+        syncCastUi();
+        if (currentCh != null) {
+            long pos = 0;
+            if (currentCh.type != TYPE_LIVE && player != null) pos = player.getCurrentPosition();
+            if (player != null) player.pause();
+            loadOnCast(currentCh, pos);
+        }
+    }
+
+    void syncCastUi() {
+        int tint = isCasting() ? ACCENT : Color.WHITE;
+        if (castBtn != null) castBtn.setColorFilter(tint);
+        if (headerCastBtn != null) headerCastBtn.setColorFilter(tint);
+        if (isCasting() && playerMeta != null && currentCh != null
+                && !playerMeta.getText().toString().contains("📺")) {
+            playerMeta.setText(playerMeta.getText() + "  •  📺 " + castDeviceName);
+        }
+    }
+
+    String castContentType(String url) {
+        String p = (url == null ? "" : url.split("\\?")[0]).toLowerCase(Locale.ROOT);
+        if (p.endsWith(".m3u8")) return "application/x-mpegURL";
+        if (p.endsWith(".mp4") || p.endsWith(".m4v")) return "video/mp4";
+        if (p.endsWith(".webm")) return "video/webm";
+        if (p.endsWith(".mkv")) return "video/x-matroska";
+        if (p.endsWith(".ts")) return "video/mp2t";
+        if (p.endsWith(".mp3")) return "audio/mpeg";
+        return "video/mp4";
+    }
+
+    void loadOnCast(Ch c, long posMs) {
+        if (!isCasting() || c == null) return;
+        String url = c.url;
+        String path = (url == null ? "" : url.split("\\?")[0]).toLowerCase(Locale.ROOT);
+        // Receiver não toca .ts ao vivo direito: tenta a saída HLS do painel.
+        if (c.type == TYPE_LIVE && path.endsWith(".ts")) {
+            url = url.replaceFirst("(?i)\\.ts(?=\\?|$)", ".m3u8");
+            log("Cast: ao vivo .ts -> tentando HLS (.m3u8) no receiver");
+        }
+        if (path.endsWith(".mkv"))
+            log("Cast: aviso — MKV pode não tocar no receiver padrão");
+        MediaMetadata meta = new MediaMetadata(
+                c.type == TYPE_LIVE ? MediaMetadata.MEDIA_TYPE_TV_SHOW
+                                    : MediaMetadata.MEDIA_TYPE_MOVIE);
+        meta.putString(MediaMetadata.KEY_TITLE, c.name == null ? "LumeTV" : c.name);
+        if (c.group != null && !c.group.isEmpty())
+            meta.putString(MediaMetadata.KEY_SUBTITLE, c.group);
+        if (c.type == TYPE_SERIES && c.season > 0) {
+            meta.putInt(MediaMetadata.KEY_SEASON_NUMBER, c.season);
+            meta.putInt(MediaMetadata.KEY_EPISODE_NUMBER, c.episode);
+        }
+        if (c.logo != null && c.logo.startsWith("http")) {
+            try { meta.addImage(new WebImage(Uri.parse(c.logo))); } catch (Exception ignored) {}
+        }
+        MediaInfo info = new MediaInfo.Builder(url)
+                .setStreamType(c.type == TYPE_LIVE
+                        ? MediaInfo.STREAM_TYPE_LIVE : MediaInfo.STREAM_TYPE_BUFFERED)
+                .setContentType(castContentType(url))
+                .setMetadata(meta)
+                .build();
+        MediaLoadRequestData req = new MediaLoadRequestData.Builder()
+                .setMediaInfo(info)
+                .setAutoplay(true)
+                .setCurrentTime(Math.max(0, posMs))
+                .build();
+        castLoading = true;
+        showStatus("Enviando para " + castDeviceName + "…", TEXT, false);
+        log("Cast: carregando " + c.name + " [" + maskUrl(url) + "] tipo="
+                + castContentType(url) + " pos=" + fmtTime(posMs));
+        RemoteMediaClient rmc = castSession.getRemoteMediaClient();
+        if (rmc == null) { showStatus("TV sem cliente de mídia", ERR, true); return; }
+        rmc.load(req).setResultCallback(result -> {
+            castLoading = false;
+            if (result.getStatus().isSuccess()) {
+                log("Cast: tocando na TV");
+                showStatus("📺 " + castDeviceName, OK, true);
+                markHealth(c, 1);
+            } else {
+                int code = result.getStatus().getStatusCode();
+                log("Cast: receiver recusou (" + code + ") — formato/URL/cabeçalho "
+                        + "que a TV não alcança (token, .ts, MKV, rede local)");
+                showStatus("A TV não conseguiu tocar esse link (" + code
+                        + "). HLS/MP4 costuma funcionar; .ts/MKV/token pode falhar.",
+                        ERR, false);
+                setControlsVisible(true);
+            }
+            syncCastUi();
+        });
+        syncPlayerMode(); pokeControls();
+    }
+
+    long remotePosition() {
+        try {
+            if (!isCasting()) return 0;
+            RemoteMediaClient rmc = castSession.getRemoteMediaClient();
+            return rmc != null ? Math.max(0, rmc.getApproximateStreamPosition()) : 0;
+        } catch (Exception e) { return 0; }
+    }
+    long remoteDuration() {
+        try {
+            if (!isCasting()) return 0;
+            RemoteMediaClient rmc = castSession.getRemoteMediaClient();
+            MediaStatus st = rmc != null ? rmc.getMediaStatus() : null;
+            return st != null && st.getMediaInfo() != null
+                    ? Math.max(0, st.getMediaInfo().getStreamDuration()) : 0;
+        } catch (Exception e) { return 0; }
+    }
+    boolean remotePlaying() {
+        try {
+            RemoteMediaClient rmc = castSession.getRemoteMediaClient();
+            return rmc != null && rmc.isPlaying();
+        } catch (Exception e) { return false; }
+    }
+    void remoteToggle() {
+        try {
+            RemoteMediaClient rmc = castSession.getRemoteMediaClient();
+            if (rmc == null) return;
+            if (rmc.isPlaying()) rmc.pause(); else rmc.play();
+        } catch (Exception e) { log("Cast: play/pause falhou: " + e); }
+    }
+    void remoteSeek(long posMs) {
+        try {
+            RemoteMediaClient rmc = castSession.getRemoteMediaClient();
+            if (rmc != null) rmc.seek(new MediaSeekOptions.Builder()
+                    .setPosition(Math.max(0, posMs)).build());
+        } catch (Exception e) { log("Cast: seek falhou: " + e); }
+    }
+    void saveCastProgress() {
+        if (currentCh == null || currentCh.type == TYPE_LIVE || db == null) return;
+        long pos = remotePosition(), dur = remoteDuration();
+        if (pos < 3000 || dur <= 0) return;
+        ContentValues v = new ContentValues();
+        v.put("url", currentCh.url); v.put("pos", pos); v.put("dur", dur);
+        v.put("ts", System.currentTimeMillis());
+        try { db.insertWithOnConflict("progress", null, v, SQLiteDatabase.CONFLICT_REPLACE); }
+        catch (Exception ignored) {}
+        currentCh.progPos = pos; currentCh.progDur = dur;
+    }
+    void startPlaybackLocalAt(long posMs) {
+        // desconectou: retoma no celular (startPlayback lê progresso salvo;
+        // grava a posição remota antes pra ele continuar daí)
+        saveCastProgress();
+        startPlayback();
+    }
+    void tickCast() {
+        long pos = remotePosition(), dur = remoteDuration();
+        boolean vod = currentCh.type != TYPE_LIVE && dur > 0;
+        if (seekRow != null) seekRow.setVisibility(vod ? View.VISIBLE : View.GONE);
+        if (vod && !seeking) {
+            seekBar.setProgress((int) (1000 * pos / Math.max(1, dur)));
+            timeCur.setText(fmtTime(pos));
+            timeLeft.setText("-" + fmtTime(Math.max(0, dur - pos)));
+        }
+        if (playPauseBtn != null)
+            playPauseBtn.setImageResource(remotePlaying()
+                    ? R.drawable.ic_pause : R.drawable.ic_play);
+        if (vod && remotePlaying()
+                && System.currentTimeMillis() - lastProgSave > 5000) {
+            lastProgSave = System.currentTimeMillis();
+            saveCastProgress();
+        }
+    }
+
+    void castDialog() {
+        if (castContext == null || mediaRouter == null) {
+            try { initCast(); } catch (Exception e) {
+                new AlertDialog.Builder(this).setTitle("Chromecast")
+                    .setMessage("Google Play Services indisponível neste aparelho: " + e)
+                    .setPositiveButton("OK", null).show();
+                return;
+            }
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(8));
+        box.setBackgroundColor(BG);
+        TextView head = tv(isCasting()
+                ? "Transmitindo para " + castDeviceName
+                : "Escolhe a TV (mesma rede Wi-Fi)", 16, TEXT);
+        head.setTypeface(null, Typeface.BOLD);
+        box.addView(head);
+        TextView hint = tv("A TV busca o vídeo direto do link. HLS e MP4 funcionam "
+                + "melhor; canal .ts vira HLS automaticamente. Link com token/cabeçalho "
+                + "especial ou MKV pode ser recusado pelo receiver.", 12, MUTED);
+        box.addView(hint);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        box.addView(list);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setView(box).setNegativeButton("Fechar", null).create();
+        Runnable[] fillRef = new Runnable[1];
+        Runnable fill = () -> {
+            list.removeAllViews();
+            List<MediaRouter.RouteInfo> routes = new ArrayList<>();
+            for (MediaRouter.RouteInfo r : mediaRouter.getRoutes()) {
+                if (!r.isDefault() && r.matchesSelector(castSelector)) routes.add(r);
+            }
+            if (routes.isEmpty()) {
+                TextView none = tv("Nenhuma TV encontrada ainda. Confere se a TV/Chromecast "
+                        + "está ligado e no mesmo Wi-Fi, espera uns segundos e toca em Buscar de novo.",
+                        14, MUTED);
+                none.setPadding(0, dp(14), 0, dp(14));
+                list.addView(none);
+            }
+            for (MediaRouter.RouteInfo r : routes) {
+                boolean sel = r.isSelected();
+                Button b = btn((sel ? "● " : "○ ") + r.getName()
+                        + (sel ? "  (conectado)" : ""), sel);
+                b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                b.setOnClickListener(v -> {
+                    log("Cast: selecionando " + r.getName());
+                    mediaRouter.selectRoute(r);
+                    dlg.dismiss();
+                });
+                list.addView(b, lpM(-1, dp(52), 4));
+            }
+            Button again = btn("Buscar de novo", false);
+            again.setOnClickListener(v -> {
+                mediaRouter.addCallback(castSelector, castRouteCb,
+                        MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
+                handler.postDelayed(() -> { if (dlg.isShowing()) fillRef[0].run(); }, 2500);
+                toast("Procurando TVs…");
+            });
+            list.addView(again, lpM(-1, dp(48), 4));
+            if (isCasting()) {
+                // volume da TV
+                TextView volLabel = tv("Volume da TV", 13, MUTED);
+                list.addView(volLabel);
+                SeekBar vol = new SeekBar(this);
+                vol.setMax(100);
+                try { vol.setProgress((int) Math.round(castSession.getVolume() * 100)); }
+                catch (Exception ignored) {}
+                vol.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+                vol.setThumbTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+                vol.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                    public void onProgressChanged(SeekBar sb, int p, boolean u) {
+                        if (u && isCasting()) {
+                            try { castSession.setVolume(p / 100.0); }
+                            catch (Exception e) { log("Cast: volume falhou: " + e); }
+                        }
+                    }
+                    public void onStartTrackingTouch(SeekBar sb) {}
+                    public void onStopTrackingTouch(SeekBar sb) {}
+                });
+                list.addView(vol, lpM(-1, dp(44), 2));
+                Button disc = btn("Desconectar da TV", true);
+                disc.setOnClickListener(v -> {
+                    saveCastProgress();
+                    castContext.getSessionManager().endCurrentSession(true);
+                    dlg.dismiss();
+                });
+                list.addView(disc, lpM(-1, dp(52), 4));
+            }
+        };
+        fillRef[0] = fill;
+        fill.run();
+        dlg.show();
+        // atualiza a lista enquanto procura
+        handler.postDelayed(() -> { if (dlg.isShowing()) fill.run(); }, 3000);
     }
 
     void toast(String t) { Toast.makeText(this, t, Toast.LENGTH_LONG).show(); }

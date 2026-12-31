@@ -29,14 +29,14 @@ import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.SubtitleView;
 
 /**
- * LumeTV v1.9 — player M3U pessoal, foco em legenda.
+ * LumeTV v2.0 — player M3U pessoal, foco em legenda.
  * Redesign: navy profundo + lima, cards com logo, saúde do canal visível.
  * Sem lista embutida: os links são do usuário e ficam só no aparelho.
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "1.9";
-    static final int VERSION_CODE = 12;
+    static final String VERSION = "2.0";
+    static final int VERSION_CODE = 13;
 
     // Paleta v1.6: navy profundo + lima (inspiração: apps de TV polidos,
     // sem copiar marca/asset de ninguém). Lima só no que importa: ação,
@@ -93,6 +93,222 @@ public class MainActivity extends Activity {
         String firstContent = "";
     }
 
+    /**
+     * Filtro de importação por nomes (v2.0): só entram canais cujo nome
+     * casa com um nome querido (grade preset ou lista do usuário), mantendo
+     * TODAS as variantes (HD/SD/servidores) — dedupe continua só por URL.
+     * Casamento: base normalizada exata > forma compacta > contenção de
+     * tokens, sempre preferindo o nome mais específico (ESPN 2 não vira
+     * ESPN; GloboNews não vira Globo). Empate ambíguo não casa.
+     */
+    static class NameFilter {
+        static class Alias {
+            String norm, compact;
+            Set<String> tokens;
+            int wantedIdx;
+            boolean primary;
+        }
+        final List<String> wanted = new ArrayList<>();
+        final int[] counts;
+        final List<Alias> aliases = new ArrayList<>();
+        final Map<String, List<Alias>> byNorm = new HashMap<>();
+        final Map<String, List<Alias>> byCompact = new HashMap<>();
+        final Map<String, List<Alias>> byToken = new HashMap<>();
+        final Map<String, Integer> cache = new HashMap<>();
+        final String label;
+        long read = 0, matched = 0;
+
+        NameFilter(List<String> names, String label) {
+            this.label = label;
+            Set<String> seen = new HashSet<>();
+            for (String n : names) {
+                String t = n == null ? "" : n.trim();
+                if (t.isEmpty() || !seen.add(Ch.norm(t))) continue;
+                wanted.add(t);
+            }
+            counts = new int[wanted.size()];
+            for (int i = 0; i < wanted.size(); i++) addAliases(wanted.get(i), i);
+        }
+
+        void addAliases(String original, int idx) {
+            Set<String> forms = new LinkedHashSet<>();
+            forms.add(original);
+            for (String part : original.split("/")) {
+                String p = part.trim();
+                if (p.isEmpty()) continue;
+                forms.add(p);
+                String main = p.replaceAll("\\([^)]*\\)", " ").trim();
+                if (!main.isEmpty()) forms.add(main);
+                Matcher m = Pattern.compile("\\(([^)]*)\\)").matcher(p);
+                while (m.find()) if (!m.group(1).trim().isEmpty()) forms.add(m.group(1).trim());
+            }
+            boolean first = true;
+            for (String form : forms) {
+                String norm = normalizeName(form);
+                if (norm.isEmpty()) continue;
+                Alias a = new Alias();
+                a.norm = norm;
+                a.compact = norm.replace(" ", "");
+                a.tokens = new LinkedHashSet<>(Arrays.asList(norm.split(" ")));
+                a.wantedIdx = idx;
+                a.primary = first;
+                first = false;
+                aliases.add(a);
+                byNorm.computeIfAbsent(norm, k -> new ArrayList<>()).add(a);
+                byCompact.computeIfAbsent(a.compact, k -> new ArrayList<>()).add(a);
+                for (String tok : a.tokens)
+                    byToken.computeIfAbsent(tok, k -> new ArrayList<>()).add(a);
+            }
+        }
+
+        static final Set<String> DROP_TOKENS = new HashSet<>(Arrays.asList(
+                "hd", "sd", "fhd", "uhd", "4k", "8k", "1080p", "720p", "480p",
+                "360p", "240p", "2160p", "hevc", "h264", "h265", "60fps", "30fps",
+                "backup", "alt", "alternativo", "reserva", "servidor", "server",
+                "fonte", "source", "channel", "network", "pt", "br"));
+
+        static String normalizeName(String t) {
+            if (t == null) return "";
+            String n = Ch.norm(t);
+            n = n.replaceAll("\\[[^]]*\\]", " ");
+            n = n.replaceAll("\\([^)]*\\)", " ");
+            n = n.replace("&", " e ").replace("+", " plus ");
+            n = " " + n.replaceAll("[^a-z0-9]+", " ").trim() + " ";
+            n = n.replace(" latin america ", " ").replace(" latino america ", " ")
+                 .replace(" america latina ", " ").replace(" pt br ", " ");
+            List<String> out = new ArrayList<>();
+            for (String tok : n.trim().split("\\s+")) {
+                if (tok.isEmpty() || DROP_TOKENS.contains(tok)) continue;
+                out.add(tok);
+            }
+            return String.join(" ", out);
+        }
+
+        /** Índice do nome querido que casou, ou -1. Conta a variante. */
+        int match(String channelName) {
+            read++;
+            String norm = normalizeName(channelName);
+            Integer cached = cache.get(norm);
+            int idx;
+            if (cached != null) idx = cached;
+            else {
+                idx = matchUncached(norm);
+                if (cache.size() < 200000) cache.put(norm, idx);
+            }
+            if (idx >= 0) { counts[idx]++; matched++; }
+            return idx;
+        }
+
+        int matchUncached(String norm) {
+            if (norm.isEmpty()) return -1;
+            int best = bestOf(byNorm.get(norm), 10000);
+            if (best >= 0) return best;
+            best = bestOf(byCompact.get(norm.replace(" ", "")), 9900);
+            if (best >= 0) return best;
+            Set<String> found = new LinkedHashSet<>(Arrays.asList(norm.split(" ")));
+            Set<Alias> candidates = new HashSet<>();
+            for (String tok : found) {
+                List<Alias> l = byToken.get(tok);
+                if (l != null) candidates.addAll(l);
+            }
+            int bestScore = -1, bestIdx = -1;
+            boolean tie = false;
+            for (Alias a : candidates) {
+                int score = containmentScore(a, found);
+                if (score < 0) continue;
+                if (score > bestScore) { bestScore = score; bestIdx = a.wantedIdx; tie = false; }
+                else if (score == bestScore && a.wantedIdx != bestIdx) tie = true;
+            }
+            return tie ? -1 : bestIdx;
+        }
+
+        int bestOf(List<Alias> list, int base) {
+            if (list == null || list.isEmpty()) return -1;
+            int bestScore = -1, bestIdx = -1;
+            boolean tie = false;
+            for (Alias a : list) {
+                int score = base + a.tokens.size() * 100 + (a.primary ? 1 : 0);
+                if (score > bestScore) { bestScore = score; bestIdx = a.wantedIdx; tie = false; }
+                else if (score == bestScore && a.wantedIdx != bestIdx) tie = true;
+            }
+            return tie ? -1 : bestIdx;
+        }
+
+        int containmentScore(Alias a, Set<String> found) {
+            if (found.containsAll(a.tokens)) {
+                Set<String> extraToks = new HashSet<>(found);
+                extraToks.removeAll(a.tokens);
+                int extra = extraToks.size();
+                if (extra == 0) return 9000 + a.tokens.size() * 100;
+                if (extra > 3) return -1;
+                // Token extra que distingue canal irmão barra o casamento:
+                // ESPN 7 não é ESPN, HBO Max não é HBO, TNT Novelas não é TNT.
+                Set<String> distinguishing = new HashSet<>(Arrays.asList(
+                        "max", "extra", "plus", "prime", "kids", "news", "sports",
+                        "esporte", "esportes", "series", "movies", "family", "pop",
+                        "signature", "xtreme", "mundi", "cult", "fun", "touch",
+                        "pipoca", "premium", "action", "junior", "jr", "money",
+                        "novelas", "live", "2000"));
+                for (String t : extraToks)
+                    if (t.matches("\\d+") || distinguishing.contains(t)) return -1;
+                // Nome querido de um token só e curtinho (E!, OFF) só casa
+                // exato ou com descritor óbvio — "Kenan & Kel" não é E!.
+                if (a.tokens.size() == 1) {
+                    String only = a.tokens.iterator().next();
+                    Set<String> okExtra = new HashSet<>(Arrays.asList(
+                            "tv", "ao", "vivo", "brasil", "brazil", "portugues",
+                            "portuguese", "br", "pt"));
+                    if (only.length() <= 2 && !okExtra.containsAll(extraToks)) return -1;
+                }
+                return a.tokens.size() * 100 - extra * 10;
+            }
+            if (a.tokens.containsAll(found)) {
+                // Nome achado é pedaço do querido: só aceita se o que falta
+                // é descritor genérico (TV/Rede/Canal), pra "Vida" não virar
+                // qualquer coisa nem "Nick" virar Nick Jr.
+                Set<String> missing = new HashSet<>(a.tokens);
+                missing.removeAll(found);
+                Set<String> generic = new HashSet<>(Arrays.asList("tv", "rede", "canal"));
+                if (!generic.containsAll(missing)) return -1;
+                return found.size() * 100 - missing.size() * 15;
+            }
+            return -1;
+        }
+
+        int notFoundCount() {
+            int n = 0;
+            for (int c : counts) if (c == 0) n++;
+            return n;
+        }
+
+        List<String> notFound() {
+            List<String> out = new ArrayList<>();
+            for (int i = 0; i < wanted.size(); i++) if (counts[i] == 0) out.add(wanted.get(i));
+            return out;
+        }
+
+        String matchedSummary() {
+            List<String> parts = new ArrayList<>();
+            for (int i = 0; i < wanted.size(); i++)
+                if (counts[i] > 0) parts.add(wanted.get(i) + "=" + counts[i]);
+            return String.join(", ", parts);
+        }
+    }
+
+    /** Nomes de um txt colado/escolhido: um por linha, aceita "- Nome [..]". */
+    static List<String> parseNameList(String text) {
+        List<String> out = new ArrayList<>();
+        if (text == null) return out;
+        for (String line : text.split("\\R")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("==") || t.startsWith("#")) continue;
+            if (t.startsWith("- ")) t = t.substring(2).trim();
+            t = t.replaceAll("\\s*\\[[^]]*\\]\\s*$", "").trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
     // v1.9: biblioteca no SQLite; memória só guarda a página visível.
     SQLiteDatabase db;
     long totalChannels = 0, shownTotal = 0;
@@ -125,6 +341,11 @@ public class MainActivity extends Activity {
     TextView status, nowPlaying, caption, insertStatus, channelsHeader, emptyText, logView;
     Button headerUpdateBtn, emptyBtn, favBtn, brBtn, allBtn, signalBtn, testBtn, fetchBtn, resumeBtn, retryBtn, replaceBtn, playPauseBtn, updateBtn, removeBadBtn;
     CheckBox autoRemoveBox;
+    CheckBox nameFilterBox;
+    Button nameSourceBtn, pickNamesBtn, cleanGradeBtn;
+    EditText customNamesIn;
+    boolean nameFilterOn = false, useCustomNames = false;
+    int reqNames = 8;
     SubtitleView subtitleView;
     long lastCueLog = 0; int cueEvents = 0; int emptyCueEvents = 0; int cueSamplesLogged = 0;
     String lastTrackLogSig = "";
@@ -990,17 +1211,20 @@ public class MainActivity extends Activity {
         ImportCancelled() { super("importação cancelada pelo usuário"); }
     }
 
-    interface ChannelSink { boolean onChannel(Ch c) throws IOException; }
+    interface ChannelSink { int onChannel(Ch c) throws IOException; } // 1=novo 0=existente -1=filtrado
 
     /** Importação em lotes transacionais: parcial fica salvo se parar no meio. */
     class ImportSession implements ChannelSink {
         final boolean replace;
-        boolean replaceStarted = false, inTx = false;
-        long novos = 0, existentes = 0, parsed = 0;
+        final NameFilter nameFilter;
+        boolean replaceStarted = false, inTx = false, filterLogged = false;
+        long novos = 0, existentes = 0, parsed = 0, read = 0, filteredOut = 0;
         int batch = 0;
         SQLiteStatement ins, upd;
-        ImportSession(boolean replace) {
+        ImportSession(boolean replace) { this(replace, null); }
+        ImportSession(boolean replace, NameFilter nameFilter) {
             this.replace = replace;
+            this.nameFilter = nameFilter;
             ins = db.compileStatement("INSERT OR IGNORE INTO channels"
                     + "(url,name,grp,lang,country,logo,search_key,is_br) VALUES(?,?,?,?,?,?,?,?)");
             upd = db.compileStatement("UPDATE channels SET "
@@ -1018,8 +1242,13 @@ public class MainActivity extends Activity {
         void commitBatch() {
             if (inTx) { db.setTransactionSuccessful(); db.endTransaction(); inTx = false; batch = 0; }
         }
-        public boolean onChannel(Ch c) throws IOException {
+        public int onChannel(Ch c) throws IOException {
             if (importCancelled) throw new ImportCancelled();
+            read++;
+            if (nameFilter != null && nameFilter.match(c.name) < 0) {
+                filteredOut++;
+                return -1;
+            }
             ensureTx();
             if (replace && !replaceStarted) {
                 db.delete("channels", null, null);
@@ -1053,7 +1282,20 @@ public class MainActivity extends Activity {
                 upd.executeUpdateDelete();
             }
             if (++batch >= 2000) commitBatch();
-            return isNew;
+            return isNew ? 1 : 0;
+        }
+        void logFilterSummary(String source) {
+            if (nameFilter == null || filterLogged) return;
+            filterLogged = true;
+            log("Filtro de nomes (" + nameFilter.label + ", " + source + "): "
+                    + parsed + " importados de " + read + " lidos, "
+                    + filteredOut + " fora da lista, "
+                    + nameFilter.notFoundCount() + " nomes sem match");
+            String m = nameFilter.matchedSummary();
+            if (!m.isEmpty()) log("Filtro de nomes: casados (nome=variantes): " + m);
+            List<String> nf = nameFilter.notFound();
+            if (!nf.isEmpty())
+                log("Filtro de nomes: SEM match: " + String.join(", ", nf));
         }
         void finish() {
             commitBatch();
@@ -1062,9 +1304,51 @@ public class MainActivity extends Activity {
         }
     }
 
+    List<String> loadGradeNames() {
+        List<String> out = new ArrayList<>();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                getAssets().open("grade-brasil.txt"), "UTF-8"))) {
+            String line;
+            while ((line = br.readLine()) != null)
+                if (!line.trim().isEmpty()) out.add(line.trim());
+        } catch (Exception e) {
+            log("Filtro de nomes: ERRO ao ler grade embutida: " + e);
+        }
+        return out;
+    }
+
+    NameFilter currentNameFilter() {
+        if (!nameFilterOn) return null;
+        if (useCustomNames) {
+            String text = customNamesIn != null ? customNamesIn.getText().toString()
+                    : prefs.getString("customNames", "");
+            List<String> names = parseNameList(text);
+            if (names.isEmpty()) return null;
+            return new NameFilter(names, "minha lista (" + names.size() + " nomes)");
+        }
+        List<String> grade = loadGradeNames();
+        return new NameFilter(grade, "Grade Brasil (" + grade.size() + " canais)");
+    }
+
+    boolean ensureNameFilterReady() {
+        if (!nameFilterOn) return true;
+        NameFilter f = currentNameFilter();
+        if (f == null || f.wanted.isEmpty()) {
+            show(pageInsert);
+            setInsertStatus("Filtro de nomes ligado, mas a lista de nomes está vazia 🙂\n"
+                    + "Cola os nomes (um por linha), escolhe um .txt ou volta pra Grade Brasil.", WARN);
+            return false;
+        }
+        return true;
+    }
+
     ImportSession newImportSession() {
         importCancelled = false;
-        ImportSession s = new ImportSession(replaceMode);
+        NameFilter filter = currentNameFilter();
+        if (filter != null)
+            log("Filtro de nomes LIGADO (" + filter.label + "): só entram canais que casarem; "
+                    + "todas as variantes HD/SD/servidores ficam");
+        ImportSession s = new ImportSession(replaceMode, filter);
         if (replaceMode) {
             replaceMode = false;
             if (replaceBtn != null) {
@@ -1457,12 +1741,65 @@ public class MainActivity extends Activity {
 
         Button gf = btn("📂 Abrir arquivo .m3u / .m3u8 / .zip do celular", false);
         gf.setOnClickListener(v -> {
+            if (!ensureNameFilterReady()) return;
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
             startActivityForResult(i, reqFile);
         });
         pageInsert.addView(gf, lpM(-1, -2, 10));
+
+
+        // --- Filtro de importação por nomes (v2.0) ---
+        pageInsert.addView(tv("Importar só os canais que você quer", 18, TEXT), lpM(-1, -2, 16));
+        pageInsert.addView(tv("Com o filtro ligado, só entram canais cujo nome casa com a grade "
+                + "ou com tua lista de nomes. Todas as variantes (HD, SD, outros servidores) "
+                + "do mesmo canal ficam — dá pra juntar depois.", 15, MUTED));
+        nameFilterOn = prefs.getBoolean("nameFilterOn", false);
+        useCustomNames = prefs.getBoolean("useCustomNames", false);
+        nameFilterBox = new CheckBox(this);
+        nameFilterBox.setText("Importar só canais da grade/nomes");
+        nameFilterBox.setTextColor(TEXT);
+        nameFilterBox.setTextSize(16);
+        nameFilterBox.setChecked(nameFilterOn);
+        nameFilterBox.setOnCheckedChangeListener((v, checked) -> {
+            nameFilterOn = checked;
+            prefs.edit().putBoolean("nameFilterOn", checked).apply();
+            log("Filtro de nomes: " + (checked ? "LIGADO" : "desligado"));
+            updateNameFilterUi();
+        });
+        pageInsert.addView(nameFilterBox, lpM(-1, -2, 8));
+        nameSourceBtn = btn("", false);
+        nameSourceBtn.setOnClickListener(v -> {
+            useCustomNames = !useCustomNames;
+            prefs.edit().putBoolean("useCustomNames", useCustomNames).apply();
+            updateNameFilterUi();
+        });
+        pageInsert.addView(nameSourceBtn, lpM(-1, -2, 8));
+        customNamesIn = et("Um nome por linha…\nGlobo\nSBT\nESPN");
+        customNamesIn.setMinLines(4);
+        customNamesIn.setGravity(Gravity.TOP);
+        customNamesIn.setText(prefs.getString("customNames", ""));
+        customNamesIn.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence a, int b, int c, int d) {}
+            public void onTextChanged(CharSequence a, int b, int c, int d) {}
+            public void afterTextChanged(Editable e) {
+                prefs.edit().putString("customNames", e.toString()).apply();
+            }
+        });
+        pageInsert.addView(customNamesIn, lpM(-1, -2, 6));
+        pickNamesBtn = btn("📄 Escolher .txt com nomes", false);
+        pickNamesBtn.setOnClickListener(v -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("text/*");
+            startActivityForResult(i, reqNames);
+        });
+        pageInsert.addView(pickNamesBtn, lpM(-1, -2, 8));
+        cleanGradeBtn = btn("🧹 Limpar biblioteca mantendo só grade/nomes", false);
+        cleanGradeBtn.setOnClickListener(v -> confirmCleanKeepingNames());
+        pageInsert.addView(cleanGradeBtn, lpM(-1, -2, 8));
+        updateNameFilterUi();
 
         replaceBtn = btn("🔀 Modo: somar à lista atual (toca pra substituir)", false);
         replaceBtn.setOnClickListener(v -> {
@@ -1500,6 +1837,122 @@ public class MainActivity extends Activity {
 
         pageInsert.addView(tv("Sem nenhuma lista embutida. Se algo der errado, a aba Logs "
                 + "mostra o que aconteceu (com senha escondida) pra você me mandar.", 15, MUTED));
+    }
+
+
+    void updateNameFilterUi() {
+        if (nameSourceBtn == null) return;
+        int customCount = parseNameList(customNamesIn == null ? ""
+                : customNamesIn.getText().toString()).size();
+        nameSourceBtn.setText(useCustomNames
+                ? "Fonte dos nomes: minha lista (" + customCount + " nomes) — toca pra Grade Brasil"
+                : "Fonte dos nomes: Grade Brasil (189 canais) — toca pra minha lista");
+        nameSourceBtn.setBackground(rounded(nameFilterOn ? ACCENT : SURFACE2, 14));
+        nameSourceBtn.setTextColor(nameFilterOn ? ON_ACCENT : TEXT);
+        if (customNamesIn != null)
+            customNamesIn.setVisibility(useCustomNames ? View.VISIBLE : View.GONE);
+        if (pickNamesBtn != null)
+            pickNamesBtn.setVisibility(useCustomNames ? View.VISIBLE : View.GONE);
+    }
+
+    /** Limpa a biblioteca mantendo só o que casa com grade/nomes. */
+    void confirmCleanKeepingNames() {
+        long total = dbCount("SELECT COUNT(*) FROM channels", null);
+        if (total == 0) { toast("Nenhum canal na biblioteca"); return; }
+        final NameFilter filter;
+        if (nameFilterOn) {
+            if (!ensureNameFilterReady()) return;
+            filter = currentNameFilter();
+        } else {
+            // Mesmo com filtro de importação desligado, a limpeza usa a
+            // fonte escolhida (grade por padrão).
+            boolean wasOn = nameFilterOn;
+            nameFilterOn = true;
+            filter = currentNameFilter();
+            nameFilterOn = wasOn;
+            if (filter == null || filter.wanted.isEmpty()) {
+                setInsertStatus("Lista de nomes vazia 🙂 Cola os nomes ou volta pra Grade Brasil.", WARN);
+                return;
+            }
+        }
+        setBusy(true, "Conferindo " + total + " canais contra " + filter.label + "…");
+        log("Limpar mantendo grade/nomes: conferindo " + total + " canais (" + filter.label + ")");
+        new Thread(() -> {
+            long keep = 0;
+            try {
+                db.execSQL("CREATE TEMP TABLE IF NOT EXISTS keep_urls(url TEXT PRIMARY KEY)");
+                db.delete("keep_urls", null, null);
+                SQLiteStatement ins = db.compileStatement(
+                        "INSERT OR IGNORE INTO keep_urls(url) VALUES(?)");
+                db.beginTransaction();
+                int batch = 0;
+                try (Cursor cur = db.rawQuery("SELECT name,url FROM channels", null)) {
+                    while (cur.moveToNext()) {
+                        if (filter.match(cur.getString(0)) >= 0) {
+                            ins.clearBindings();
+                            ins.bindString(1, cur.getString(1));
+                            ins.executeInsert();
+                            keep++;
+                            if (++batch >= 2000) {
+                                db.setTransactionSuccessful(); db.endTransaction();
+                                db.beginTransaction(); batch = 0;
+                            }
+                        }
+                    }
+                }
+                db.setTransactionSuccessful();
+                db.endTransaction();
+                ins.close();
+            } catch (Exception e) {
+                try { db.endTransaction(); } catch (Exception ignored) {}
+                log("Limpar mantendo grade/nomes: ERRO " + e);
+                runOnUiThread(() -> { setBusy(false, null);
+                    setInsertStatus("Não consegui conferir a biblioteca 😢 Detalhes em Logs.", ERR); });
+                return;
+            }
+            final long keepF = keep, removeF = total - keep;
+            final long favRemove = dbCount("SELECT COUNT(*) FROM favorites f JOIN channels c "
+                    + "ON c.url=f.url WHERE c.url NOT IN (SELECT url FROM keep_urls)", null);
+            runOnUiThread(() -> {
+                setBusy(false, null);
+                if (removeF == 0) {
+                    db.delete("keep_urls", null, null);
+                    setInsertStatus("✅ Os " + total + " canais já são todos da "
+                            + filter.label + ". Nada pra limpar.", OK);
+                    log("Limpar mantendo grade/nomes: nada fora da lista");
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("Limpar biblioteca?")
+                        .setMessage("Ficam " + keepF + " canais que casam com " + filter.label
+                                + " (todas as variantes).\nSaem " + removeF + " canais"
+                                + (favRemove > 0 ? ", incluindo " + favRemove + " favorito(s)" : "")
+                                + ".\n" + filter.notFoundCount() + " nomes da lista não têm canal na biblioteca."
+                                + "\n\nNão dá pra desfazer (dá pra importar a lista de novo).")
+                        .setPositiveButton("🧹 Limpar (" + removeF + " saem)", (d, w) -> {
+                            int removed = db.delete("channels",
+                                    "url NOT IN (SELECT url FROM keep_urls)", null);
+                            db.execSQL("DELETE FROM favorites WHERE url NOT IN (SELECT url FROM channels)");
+                            db.execSQL("DELETE FROM health WHERE url NOT IN (SELECT url FROM channels)");
+                            db.delete("keep_urls", null, null);
+                            groupBarSignature = "";
+                            refresh();
+                            setInsertStatus("✅ Biblioteca limpa: " + keepF + " canais da "
+                                    + filter.label + " ficaram, " + removed + " saíram.", OK);
+                            log("Limpar mantendo grade/nomes: " + removed + " excluídos, "
+                                    + keepF + " mantidos (" + filter.label + ")");
+                            String m = filter.matchedSummary();
+                            if (!m.isEmpty()) log("Limpar: casados (nome=variantes): " + m);
+                            List<String> nf = filter.notFound();
+                            if (!nf.isEmpty()) log("Limpar: SEM match: " + String.join(", ", nf));
+                            logFilterCounts("limpeza grade/nomes");
+                            toast("🧹 " + removed + " fora, " + keepF + " ficaram 📺");
+                        })
+                        .setNegativeButton("Cancelar", (d, w) -> db.delete("keep_urls", null, null))
+                        .setOnCancelListener(d -> db.delete("keep_urls", null, null))
+                        .show();
+            });
+        }).start();
     }
 
     void setInsertStatus(String msg, int color) {
@@ -1573,6 +2026,7 @@ public class MainActivity extends Activity {
 
     void importFromUrl(String u) {
         if (u.isEmpty()) { setInsertStatus("Cola um link primeiro 🙂", WARN); return; }
+        if (!ensureNameFilterReady()) return;
         if (u.contains("#EXTINF") || u.startsWith("#EXTM3U")) {
             log("Importar: conteúdo colado no campo de link, tratando como texto");
             importTextAsync(u, "texto colado no campo de link");
@@ -1627,6 +2081,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> { setBusy(false, null); finishImport(new ParseResult(), session, "", "link", true); });
             } catch (Exception e) {
                 session.finish();
+                session.logFilterSummary("link (erro)");
                 log("Importar: ERRO no download: " + e.getClass().getSimpleName() + ": " + e.getMessage()
                         + (session.parsed > 0 ? " (parcial de " + session.parsed + " canais mantido)" : ""));
                 runOnUiThread(() -> {
@@ -1644,6 +2099,7 @@ public class MainActivity extends Activity {
     void importFromPaste(String text) {
         String t = text == null ? "" : text.trim();
         if (t.isEmpty()) { setInsertStatus("Cola o conteúdo da lista primeiro 🙂", WARN); return; }
+        if (!ensureNameFilterReady()) return;
         if (t.matches("(?is)^https?://\\S+$")) {
             log("Importar: link colado no campo de conteúdo, tratando como link");
             importFromUrl(t);
@@ -1667,6 +2123,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> { setBusy(false, null); finishImport(new ParseResult(), session, "", source, true); });
             } catch (Exception e) {
                 session.finish();
+                session.logFilterSummary(source + " (erro)");
                 log("Importar: ERRO " + e);
                 runOnUiThread(() -> { setBusy(false, null); refresh();
                     setInsertStatus("Não consegui ler o conteúdo 😢 Motivo: " + e.getMessage(), ERR); });
@@ -1697,7 +2154,7 @@ public class MainActivity extends Activity {
             ParseResult r = parseReader(br, (bytes, lines, chs) -> {
                 long mb = cin.count / (1024 * 1024);
                 runOnUiThread(() -> setInsertStatus(label + "… " + en + "\n"
-                        + mb + " MB lidos, " + session.parsed + " canais até agora 📺", MUTED));
+                        + mb + " MB lidos, " + session.read + " canais lidos, " + session.parsed + " importados 📺", MUTED));
             }, session);
             r.bytes = cin.count;
             if (r.hlsStream && r.extinf == 0) {
@@ -1859,7 +2316,7 @@ public class MainActivity extends Activity {
         ParseResult r = parseReader(br, (bytes, lines, chs) -> {
             long mb = cin.count / (1024 * 1024);
             runOnUiThread(() -> setInsertStatus(label + "… " + mb + " MB lidos, "
-                    + session.parsed + " canais até agora 📺", MUTED));
+                    + session.read + " canais lidos, " + session.parsed + " importados 📺", MUTED));
         }, session);
         r.bytes = cin.count;
         br.close();
@@ -1923,8 +2380,8 @@ public class MainActivity extends Activity {
                 if (n == null) n = guessName(l, r.parsed + 1);
                 Ch ch = new Ch(n, grp, url);
                 ch.lang = lang; ch.country = country; ch.logo = logo;
-                boolean isNew = sink.onChannel(ch);
-                if (!isNew) r.duplicates++;
+                int sinkResult = sink.onChannel(ch);
+                if (sinkResult == 0) r.duplicates++;
                 r.parsed++;
                 groups.add(grp);
                 lang = ""; country = ""; logo = "";
@@ -1977,6 +2434,18 @@ public class MainActivity extends Activity {
     void finishImport(ParseResult r, ImportSession session, String rawText,
                       String source, boolean cancelled) {
         totalChannels = dbCount("SELECT COUNT(*) FROM channels", null);
+        session.logFilterSummary(source);
+        if (session.parsed == 0 && session.nameFilter != null && session.read > 0) {
+            setInsertStatus("Nenhum dos " + session.read + " canais lidos casou com "
+                    + session.nameFilter.label + " 😢\n"
+                    + session.nameFilter.notFoundCount() + " nomes sem match."
+                    + (totalChannels == 0 ? "" : "\nTua biblioteca (" + totalChannels + " canais) foi mantida.")
+                    + "\nDetalhes na aba Logs.", ERR);
+            log("Importar: filtro de nomes barrou tudo via " + source + " (" + session.read
+                    + " lidos, 0 importados); biblioteca mantida (" + totalChannels + ")");
+            refresh();
+            return;
+        }
         if (session.parsed == 0) {
             String kind = sniffKind(rawText);
             setInsertStatus("Nenhum canal encontrado 😢\nO conteúdo parece: " + kind + "."
@@ -1991,7 +2460,11 @@ public class MainActivity extends Activity {
         syncChips();
         refresh();
         setInsertStatus((cancelled ? "⏹ Importação cancelada, parcial mantido. " : "✅ ")
-                + session.novos + " canais novos, " + session.existentes + " já existiam. "
+                + (session.nameFilter != null
+                    ? session.parsed + " importados de " + session.read + " lidos ("
+                      + session.novos + " novos, " + session.existentes + " já existiam) • "
+                      + session.nameFilter.notFoundCount() + " nomes sem match. "
+                    : session.novos + " canais novos, " + session.existentes + " já existiam. ")
                 + "Total agora: " + totalChannels + " canais 📺", cancelled ? WARN : OK);
         log("Importar: " + (cancelled ? "CANCELADO (parcial mantido)" : "SUCESSO")
                 + " via " + source + ": " + session.novos + " novos, " + session.existentes
@@ -2409,6 +2882,34 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int rq, int rc, Intent d) {
         super.onActivityResult(rq, rc, d);
+        if (rq == reqNames && rc == RESULT_OK && d != null) {
+            new Thread(() -> {
+                try {
+                    InputStream in = getContentResolver().openInputStream(d.getData());
+                    if (in == null) throw new IOException("não consegui abrir o arquivo");
+                    String text = readAll(in, 2 * 1024 * 1024);
+                    List<String> names = parseNameList(text);
+                    runOnUiThread(() -> {
+                        customNamesIn.setText(text);
+                        useCustomNames = true;
+                        nameFilterOn = true;
+                        nameFilterBox.setChecked(true);
+                        prefs.edit().putBoolean("useCustomNames", true)
+                                .putBoolean("nameFilterOn", true)
+                                .putString("customNames", text).apply();
+                        updateNameFilterUi();
+                        setInsertStatus("✅ " + names.size() + " nomes carregados do .txt. "
+                                + "Filtro ligado: a próxima importação só traz esses canais.", OK);
+                        log("Filtro de nomes: " + names.size() + " nomes carregados de arquivo .txt");
+                    });
+                } catch (Exception e) {
+                    log("Filtro de nomes: ERRO ao ler .txt: " + e);
+                    runOnUiThread(() -> setInsertStatus(
+                            "Não consegui ler o .txt de nomes 😢 Motivo: " + e.getMessage(), ERR));
+                }
+            }).start();
+            return;
+        }
         if (rq == reqFile && rc == RESULT_OK && d != null) {
             setBusy(true, "Lendo o arquivo…");
             final ImportSession session = newImportSession();
@@ -2442,6 +2943,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> { setBusy(false, null); finishImport(new ParseResult(), session, "", "arquivo", true); });
                 } catch (Exception e) {
                     session.finish();
+                    session.logFilterSummary("arquivo (erro)");
                     log("Arquivo: ERRO " + e
                             + (session.parsed > 0 ? " (parcial de " + session.parsed + " canais mantido)" : ""));
                     runOnUiThread(() -> {

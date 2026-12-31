@@ -47,3 +47,16 @@ vez para `libs/`, que fica fora do repositório).
   inteira na memória. Favoritos e saúde em tabelas próprias.
 - Importação cancelável com parcial preservado; migração única da lista
   antiga (playlist.m3u), favoritos e health.tsv para o banco.
+
+## v2.0 (31/12/2026)
+- Importação filtrada por nomes: preset "Grade Brasil (189 canais)"
+  (Claro TV+ + SKY TOP + Vivo Completo, só nomes embutidos) ou lista
+  própria de nomes (colar um por linha ou escolher .txt). Com o filtro
+  ligado, só entram canais cujo nome casa (normalização de acento/caixa,
+  qualidade HD/SD e sufixos removidos, contenção de tokens preferindo o
+  mais específico); todas as variantes do mesmo canal ficam, dedupe só
+  por URL exata. Resultado mostra importados de lidos e nomes sem match;
+  log traz casados (nome=variantes) e nomes sem match.
+- "Limpar biblioteca mantendo só grade/nomes": confere a biblioteca,
+  mostra quantos ficam/saem (favoritos incluídos no aviso) e só apaga
+  após confirmação.

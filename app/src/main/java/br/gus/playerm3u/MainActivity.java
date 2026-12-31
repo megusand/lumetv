@@ -19,13 +19,13 @@ import java.util.regex.*;
 import java.util.zip.GZIPInputStream;
 
 /**
- * LumeTV v1.3 — player M3U pessoal, foco em legenda.
+ * LumeTV v1.4 — player M3U pessoal, foco em legenda.
  * Sem lista embutida: os links são do usuário e ficam só no aparelho.
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "1.3";
-    static final int VERSION_CODE = 4;
+    static final String VERSION = "1.4";
+    static final int VERSION_CODE = 5;
 
     // Paleta (tema escuro roxo, contraste alto)
     static final int BG = Color.rgb(15, 11, 30);
@@ -61,7 +61,12 @@ public class MainActivity extends Activity {
     ListView list;
     EditText search, urlIn, pasteIn;
     TextView status, nowPlaying, caption, insertStatus, channelsHeader, emptyText, logView;
-    Button emptyBtn, favBtn, fetchBtn, resumeBtn;
+    Button emptyBtn, favBtn, fetchBtn, resumeBtn, retryBtn, replaceBtn;
+    boolean replaceMode = false;
+    Ch currentCh;
+    int retryCount = 0;
+    final Handler handler = new Handler(Looper.getMainLooper());
+    Runnable retryTask;
     ProgressBar progress;
     HorizontalScrollView groupScroll;
     LinearLayout groupBar, emptyBox;
@@ -229,6 +234,8 @@ public class MainActivity extends Activity {
 
         video.setOnPreparedListener(m -> {
             mp = m;
+            retryCount = 0;
+            if (retryBtn != null) retryBtn.setVisibility(View.GONE);
             int subs = 0;
             try {
                 MediaPlayer.TrackInfo[] ti = m.getTrackInfo();
@@ -252,11 +259,24 @@ public class MainActivity extends Activity {
             } catch (Exception e) { /* sem timed text */ }
         });
         video.setOnErrorListener((m, what, extra) -> {
-            status.setText("Não deu play 😢 O link pode ter vencido, o servidor recusou, "
-                    + "ou o formato não toca neste celular. Tenta outro canal — "
-                    + "o erro ficou registrado em Logs.");
-            status.setTextColor(ERR);
-            log("Player: ERRO what=" + what + " extra=" + extra);
+            log("Player: ERRO what=" + what + " extra=" + extra
+                    + " (tentativa " + (retryCount + 1) + ")");
+            if (currentCh != null && retryCount < 3) {
+                retryCount++;
+                int wait = retryCount * 2;
+                status.setText("Falhou a conexão com o canal 😢 Tentando de novo em "
+                        + wait + "s (" + retryCount + "/3)…");
+                status.setTextColor(WARN);
+                log("Player: nova tentativa " + retryCount + "/3 em " + wait + "s");
+                retryTask = () -> startPlayback();
+                handler.postDelayed(retryTask, wait * 1000L);
+            } else {
+                status.setText("Não deu play 😢 O servidor não respondeu ou recusou o canal "
+                        + "(pode ser link vencido, rede instável ou formato incompatível). "
+                        + "Toca em Tentar de novo ou escolhe outro canal — detalhes em Logs.");
+                status.setTextColor(ERR);
+                if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
+            }
             return true;
         });
         video.setOnInfoListener((m, what, extra) -> {
@@ -270,7 +290,7 @@ public class MainActivity extends Activity {
         cc.setOnClickListener(v -> pickSubtitle());
         am.setOnClickListener(v -> { capSize = Math.max(14, capSize - 3); caption.setTextSize(capSize); prefs.edit().putFloat("capSize", capSize).apply(); });
         ap.setOnClickListener(v -> { capSize = Math.min(42, capSize + 3); caption.setTextSize(capSize); prefs.edit().putFloat("capSize", capSize).apply(); });
-        stop.setOnClickListener(v -> { video.stopPlayback(); caption.setText(""); nowPlaying.setText("Parado."); status.setText(""); log("Player: parado pelo usuário"); });
+        stop.setOnClickListener(v -> { if (retryTask != null) handler.removeCallbacks(retryTask); currentCh = null; retryCount = 0; retryBtn.setVisibility(View.GONE); video.stopPlayback(); caption.setText(""); nowPlaying.setText("Parado."); status.setText(""); log("Player: parado pelo usuário"); });
         row.addView(cc, lpW(0, -2, 1.4f));
         row.addView(am, lpW(0, -2, 0.6f));
         row.addView(ap, lpW(0, -2, 0.6f));
@@ -279,6 +299,10 @@ public class MainActivity extends Activity {
 
         status = tv("", 16, MUTED);
         pagePlayer.addView(status);
+        retryBtn = btn("↻ Tentar de novo", true);
+        retryBtn.setVisibility(View.GONE);
+        retryBtn.setOnClickListener(v -> { if (currentCh != null) { retryCount = 0; startPlayback(); } });
+        pagePlayer.addView(retryBtn, lpM(-1, -2, 8));
     }
 
     void pickSubtitle() {
@@ -437,6 +461,37 @@ public class MainActivity extends Activity {
             startActivityForResult(i, reqFile);
         });
         pageInsert.addView(gf, lpM(-1, -2, 10));
+
+        replaceBtn = btn("🔀 Modo: somar à lista atual (toca pra substituir)", false);
+        replaceBtn.setOnClickListener(v -> {
+            replaceMode = !replaceMode;
+            replaceBtn.setText(replaceMode
+                    ? "⚠ Modo: SUBSTITUIR lista atual na próxima importação"
+                    : "🔀 Modo: somar à lista atual (toca pra substituir)");
+            replaceBtn.setBackground(rounded(replaceMode ? Color.rgb(153, 27, 27) : SURFACE2, 14));
+            log("Importar: modo " + (replaceMode ? "SUBSTITUIR" : "somar/acumular"));
+        });
+        pageInsert.addView(replaceBtn, lpM(-1, -2, 14));
+        pageInsert.addView(tv("Por padrão, cada lista ou canal novo SOMA aos que já estão no aparelho "
+                + "(sem duplicar o mesmo link). Substituir só se você ligar o modo acima.", 15, MUTED));
+
+        Button clearBtn = btn("🗑 Limpar lista (apagar todos os canais)", false);
+        clearBtn.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Limpar lista?")
+                .setMessage("Apaga os " + channels.size() + " canais salvos neste aparelho. "
+                        + "Favoritos também são apagados. Não dá pra desfazer.")
+                .setPositiveButton("Apagar tudo", (d, w) -> {
+                    channels = new ArrayList<>();
+                    favs.clear();
+                    prefs.edit().putStringSet("favs", favs).apply();
+                    savePlaylist("#EXTM3U\n");
+                    group = "Todos"; favOnly = false;
+                    refresh();
+                    setInsertStatus("Lista limpa. Adiciona uma nova quando quiser 🙂", MUTED);
+                    log("Lista limpa pelo usuário");
+                })
+                .setNegativeButton("Cancelar", null).show());
+        pageInsert.addView(clearBtn, lpM(-1, -2, 10));
 
         pageInsert.addView(tv("Sem nenhuma lista embutida. Se algo der errado, a aba Logs "
                 + "mostra o que aconteceu (com senha escondida) pra você me mandar.", 15, MUTED));
@@ -771,18 +826,54 @@ public class MainActivity extends Activity {
             log("Importar: falhou, 0 canais via " + source + "; lista anterior mantida (" + channels.size() + ")");
             return;
         }
-        channels = r.channels;
+        int novos = 0, existentes = 0;
+        if (replaceMode) {
+            channels = new ArrayList<>();
+            replaceMode = false;
+            if (replaceBtn != null) {
+                replaceBtn.setText("🔀 Modo: somar à lista atual (toca pra substituir)");
+                replaceBtn.setBackground(rounded(SURFACE2, 14));
+            }
+            log("Importar: modo SUBSTITUIR — lista anterior descartada por escolha do usuário");
+        }
+        Map<String, Ch> byUrl = new LinkedHashMap<>();
+        for (Ch c : channels) byUrl.put(c.url.trim(), c);
+        for (Ch c : r.channels) {
+            String key = c.url.trim();
+            Ch old = byUrl.get(key);
+            if (old == null) {
+                byUrl.put(key, c);
+                novos++;
+            } else {
+                existentes++;
+                if (c.name != null && !c.name.isEmpty() && !c.name.matches("Canal \\d+")) old.name = c.name;
+                if (c.group != null && !c.group.isEmpty() && !c.group.equals("Sem grupo")) old.group = c.group;
+            }
+        }
+        channels = new ArrayList<>(byUrl.values());
         group = "Todos";
         favOnly = false;
         favBtn.setText("⭐ Só favoritos");
         favBtn.setBackground(rounded(SURFACE2, 14));
-        savePlaylist(rawText);
+        savePlaylist(serializePlaylist());
         refresh();
-        setInsertStatus("✅ " + channels.size() + " canais importados"
-                + (r.groups > 1 ? " em " + r.groups + " grupos" : "") + "!", OK);
-        log("Importar: SUCESSO via " + source + ": " + channels.size() + " canais, " + r.groups + " grupos");
-        toast(channels.size() + " canais carregados 📺");
+        setInsertStatus("✅ " + novos + " canais novos, " + existentes + " já existiam. "
+                + "Total agora: " + channels.size() + " canais 📺", OK);
+        log("Importar: SUCESSO via " + source + ": " + novos + " novos, " + existentes
+                + " já existiam, total=" + channels.size());
+        toast(novos + " novos • total " + channels.size() + " canais 📺");
         show(pageChannels);
+    }
+
+    String serializePlaylist() {
+        StringBuilder sb = new StringBuilder("#EXTM3U\n");
+        for (Ch c : channels) {
+            String g = c.group == null ? "Sem grupo" : c.group.replace("\"", "'").replace("\n", " ");
+            String n = c.name == null ? "Canal" : c.name.replace("\n", " ");
+            sb.append("#EXTINF:-1 group-title=\"").append(g).append("\",").append(n).append("\n");
+            sb.append(c.url).append("\n");
+        }
+        return sb.toString();
     }
 
     void savePlaylist(String rawText) {
@@ -893,20 +984,44 @@ public class MainActivity extends Activity {
 
     void play(Ch c) {
         show(pagePlayer);
+        currentCh = c;
+        retryCount = 0;
+        if (retryTask != null) handler.removeCallbacks(retryTask);
         nowPlaying.setText("▶ " + c.name);
+        prefs.edit().putString("lastName", c.name).putString("lastUrl", c.url).apply();
+        startPlayback();
+    }
+
+    void startPlayback() {
+        Ch c = currentCh;
+        if (c == null) return;
         caption.setText("");
-        status.setText("Carregando…");
+        status.setText(retryCount == 0 ? "Carregando…" : "Tentando de novo (" + retryCount + "/3)…");
         status.setTextColor(MUTED);
         resumeBtn.setVisibility(View.GONE);
-        prefs.edit().putString("lastName", c.name).putString("lastUrl", c.url).apply();
-        log("Player: abrindo " + c.name + " [" + maskUrl(c.url) + "]");
+        if (retryBtn != null) retryBtn.setVisibility(View.GONE);
+        Map<String, String> headers = new HashMap<>();
+        headers.put("User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; SM-A155M) AppleWebKit/537.36 "
+                + "(KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36");
+        headers.put("Accept", "*/*");
         try {
-            video.setVideoURI(Uri.parse(c.url));
+            URL u = new URL(c.url);
+            String origin = u.getProtocol() + "://" + u.getHost()
+                    + (u.getPort() > 0 ? ":" + u.getPort() : "");
+            headers.put("Referer", origin + "/");
+            headers.put("Origin", origin);
+        } catch (Exception e) { /* link não-HTTP: sem Referer/Origin */ }
+        log("Player: abrindo " + c.name + " [" + maskUrl(c.url) + "] com cabeçalhos "
+                + headers.keySet() + " (o player nativo pode não repassar em todos os segmentos HLS)");
+        try {
+            video.setVideoURI(Uri.parse(c.url), headers);
             video.requestFocus();
             video.start();
         } catch (Exception e) {
             status.setText("Não deu play 😢 " + e.getMessage());
             status.setTextColor(ERR);
+            if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
             log("Player: ERRO ao abrir: " + e);
         }
     }

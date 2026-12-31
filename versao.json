@@ -1,1 +1,1 @@
-{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Importacao de lista M3U mais robusta (redirects, Xtream, erros explicados), aba Logs com copiar/compartilhar e interface refeita.", "versionCode": 4, "versionName": "1.3"}
+{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Player mais robusto (cabecalhos de navegador, tenta de novo sozinho) e listas agora somam sem apagar os canais antigos.", "versionCode": 5, "versionName": "1.4"}

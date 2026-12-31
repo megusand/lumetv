@@ -2,21 +2,28 @@
 
 Player M3U para celular Android, com foco em legenda.
 
-- Aba Lista: carregar lista por URL, colar conteúdo ou abrir arquivo .m3u
-  (importações somam à biblioteca, sem duplicar o mesmo link)
-- Canais: busca rápida mesmo com lista gigante, filtros Todos /
-  Brasil/Português (pelo idioma/país que a própria lista informa) /
-  Favoritos, e grupos mais frequentes
+- Visual navy + lima, cards de canal com logo (tvg-logo da lista, com
+  letra de reserva), categorias e chips de filtro
+- Canais: busca rápida mesmo com lista gigante; filtros Todos /
+  Brasil/Português (idioma, país, grupo e nome do canal) / Favoritos /
+  Com sinal; estrela pra favoritar direto no card
+- Saúde do canal: quem toca ganha ● com sinal, quem falha ganha
+  ● sem sinal (fica salvo), e o botão "Testar sinal" confere os canais
+  da tela em segundo plano, com progresso e parada
 - Player Media3/ExoPlayer (HLS e progressivo, http e https, redirects
   entre protocolos, cabeçalhos de navegador, nova tentativa automática)
-  com faixa de legenda, seleção de faixa e tamanho de letra ajustável
+  com faixa de legenda, seleção de faixa, tamanho de letra ajustável,
+  canal anterior/próximo e nome do canal sobre o vídeo
+- Aba Lista: carregar lista por URL, colar conteúdo ou abrir arquivo
+  .m3u (importações somam à biblioteca, sem duplicar o mesmo link)
 - Atualização pelo versao.json no GitHub (megusand/lumetv), igual ao
   Constela, com botão manual "Procurar atualizações" na aba Lista
-- Aba Logs: registro de importação/player com copiar/compartilhar
-  (senhas mascaradas)
+- Aba Logs: registro de importação/player/filtros/teste de sinal com
+  copiar/compartilhar (senhas mascaradas)
 
 Sem nenhuma lista de canais embutida: os links são do usuário e ficam
-salvos só no aparelho.
+salvos só no aparelho. Sem guia de programação (EPG): a lista M3U
+comum não traz grade; o app mostra o que a lista informa.
 
 Build: `bash build.sh` (baixa Media3 1.4.1 do Google Maven na primeira
 vez para `libs/`, que fica fora do repositório).

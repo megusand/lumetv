@@ -32,3 +32,10 @@ vez para `libs/`, que fica fora do repositório).
 - Layout compacto p/ fonte grande: header curto, navegação inferior, chips em rolagem horizontal, controles do player em ícones numa linha (≥48dp, sem quebra de palavra).
 - Legenda via SubtitleView (Media3 UI) + reserva, log de cues.
 - Excluir canais sem sinal (botão com contagem/confirmação; favoritos protegidos) + opção automática após teste.
+
+## v1.8 (31/12/2026)
+- Legenda: PlayerView oficial do Media3 (vídeo+SubtitleView empilhados), faixa de texto ligada automaticamente, reserva em texto puro e log de cues (texto/vazia/sem cue em 20s).
+- Apagar canais: botão "Apagar tudo" com dupla confirmação (favoritos incluídos), excluir sem sinal (favoritos protegidos) e seleção em lote com checkboxes.
+- Exportar .m3u (todos/tela/favoritos/Brasil/com sinal) pela folha de compartilhamento.
+- Botão 🔄 de atualização sempre visível no topo; rótulos da navegação inferior sem corte.
+- Sem varredura geral: teste de sinal só nos canais da tela.

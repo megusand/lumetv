@@ -25,16 +25,17 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.SubtitleView;
+import androidx.media3.ui.PlayerView;
 
 /**
- * LumeTV v1.7 — player M3U pessoal, foco em legenda.
+ * LumeTV v1.8 — player M3U pessoal, foco em legenda.
  * Redesign: navy profundo + lima, cards com logo, saúde do canal visível.
  * Sem lista embutida: os links são do usuário e ficam só no aparelho.
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "1.7";
-    static final int VERSION_CODE = 8;
+    static final String VERSION = "1.8";
+    static final int VERSION_CODE = 9;
 
     // Paleta v1.6: navy profundo + lima (inspiração: apps de TV polidos,
     // sem copiar marca/asset de ninguém). Lima só no que importa: ação,
@@ -107,10 +108,18 @@ public class MainActivity extends Activity {
     ListView list;
     EditText search, urlIn, pasteIn;
     TextView status, nowPlaying, caption, insertStatus, channelsHeader, emptyText, logView;
-    Button emptyBtn, favBtn, brBtn, allBtn, signalBtn, testBtn, fetchBtn, resumeBtn, retryBtn, replaceBtn, playPauseBtn, updateBtn, removeBadBtn;
+    Button headerUpdateBtn, emptyBtn, favBtn, brBtn, allBtn, signalBtn, testBtn, fetchBtn, resumeBtn, retryBtn, replaceBtn, playPauseBtn, updateBtn, removeBadBtn;
     CheckBox autoRemoveBox;
     SubtitleView subtitleView;
-    long lastCueLog = 0; int cueEvents = 0;
+    PlayerView playerView;
+    long lastCueLog = 0; int cueEvents = 0; int emptyCueEvents = 0; int cueSamplesLogged = 0;
+    String lastTrackLogSig = "";
+    boolean selectMode = false;
+    final Set<String> selectedUrls = new HashSet<>();
+    Button selectBtn, exportBtn, selAllBtn, selDeleteBtn, selCancelBtn, deleteAllBtn;
+    LinearLayout selBar;
+    TextView selCount;
+    long lastHealthSave = 0;
     TextView playerTitle, playerMeta, testStatus;
     TextView updateStatus;
     boolean replaceMode = false;
@@ -226,7 +235,15 @@ public class MainActivity extends Activity {
         TextView ver = tv("  v" + VERSION, 12, ACCENT_SOFT);
         ver.setSingleLine(true);
         header.addView(ver);
-        root.addView(header, lp(-1, dp(36)));
+        View spacer = new View(this);
+        header.addView(spacer, lpW(0, 1, 1));
+        headerUpdateBtn = btn("🔄", false);
+        headerUpdateBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 17);
+        headerUpdateBtn.setPadding(dp(10), dp(2), dp(10), dp(2));
+        headerUpdateBtn.setContentDescription("Procurar atualizações");
+        headerUpdateBtn.setOnClickListener(v -> checkUpdates(true));
+        header.addView(headerUpdateBtn, lp(dp(52), dp(40)));
+        root.addView(header, lp(-1, dp(40)));
 
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -245,7 +262,8 @@ public class MainActivity extends Activity {
         tabLogs = btn("🧾 Logs", false);
         Button[] allTabs = {tabPlayer, tabChannels, tabInsert, tabLogs};
         for (int i = 0; i < allTabs.length; i++) {
-            allTabs[i].setTextSize(12);
+            allTabs[i].setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 12); allTabs[i].setEllipsize(null);
+            allTabs[i].setPadding(dp(2), dp(2), dp(2), dp(2));
             allTabs[i].setMinHeight(dp(48));
             LinearLayout.LayoutParams p = lpW(0, dp(48), 1);
             if (i < allTabs.length - 1) p.rightMargin = dp(6);
@@ -302,19 +320,26 @@ public class MainActivity extends Activity {
 
         videoFrame = new FrameLayout(this);
         videoFrame.setBackground(rounded(Color.BLACK, 16));
-        videoSurface = new SurfaceView(this);
-        videoFrame.addView(videoSurface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        // Legenda: SubtitleView oficial do Media3 por cima da SurfaceView,
-        // + TextView de reserva (também recebe o texto) pra nunca ficar invisível.
-        subtitleView = new SubtitleView(this);
-        subtitleView.setApplyEmbeddedStyles(false);
-        subtitleView.setApplyEmbeddedFontSizes(false);
-        subtitleView.setStyle(new CaptionStyleCompat(Color.WHITE,
-                Color.argb(200, 0, 0, 0), Color.TRANSPARENT,
-                CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, Typeface.DEFAULT_BOLD));
-        subtitleView.setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, capSize);
-        subtitleView.setBottomPaddingFraction(0.06f);
-        videoFrame.addView(subtitleView, new FrameLayout.LayoutParams(-1, -1));
+        // PlayerView oficial do Media3: ele mesmo empilha vídeo + SubtitleView
+        // no tamanho certo (a SurfaceView manual podia ficar por cima da legenda).
+        playerView = new PlayerView(this);
+        playerView.setUseController(false);
+        playerView.setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        playerView.setShutterBackgroundColor(Color.BLACK);
+        videoFrame.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
+        subtitleView = playerView.getSubtitleView();
+        if (subtitleView != null) {
+            subtitleView.setApplyEmbeddedStyles(false);
+            subtitleView.setApplyEmbeddedFontSizes(false);
+            CaptionStyleCompat style = new CaptionStyleCompat(Color.WHITE,
+                    Color.argb(200, 0, 0, 0), Color.TRANSPARENT,
+                    CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, Typeface.DEFAULT_BOLD);
+            subtitleView.setStyle(style);
+            subtitleView.setFractionalTextSize(Math.max(0.035f, capSize / 420f), false);
+            subtitleView.setBottomPaddingFraction(0.08f);
+            subtitleView.setVisibility(View.VISIBLE);
+            subtitleView.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+        }
         caption = tv("", capSize, TEXT);
         caption.setGravity(Gravity.CENTER);
         caption.setTypeface(null, Typeface.BOLD);
@@ -338,7 +363,7 @@ public class MainActivity extends Activity {
         overlay.addView(playerTitle);
         overlay.addView(playerMeta);
         videoFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-        subtitleView.bringToFront();
+        if (subtitleView != null) subtitleView.bringToFront();
         caption.bringToFront();
         videoFrame.setOnClickListener(v -> {
             if (player != null && player.getPlaybackState() != Player.STATE_IDLE) {
@@ -365,8 +390,8 @@ public class MainActivity extends Activity {
             if (player.isPlaying()) player.pause(); else player.play();
         });
         cc.setOnClickListener(v -> pickSubtitle());
-        am.setOnClickListener(v -> { capSize = Math.max(14, capSize - 3); caption.setTextSize(capSize); subtitleView.setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, capSize); prefs.edit().putFloat("capSize", capSize).apply(); });
-        ap.setOnClickListener(v -> { capSize = Math.min(42, capSize + 3); caption.setTextSize(capSize); subtitleView.setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, capSize); prefs.edit().putFloat("capSize", capSize).apply(); });
+        am.setOnClickListener(v -> { capSize = Math.max(14, capSize - 3); caption.setTextSize(capSize); if (subtitleView != null) { subtitleView.setFractionalTextSize(Math.max(0.035f, capSize / 420f), false); } prefs.edit().putFloat("capSize", capSize).apply(); });
+        ap.setOnClickListener(v -> { capSize = Math.min(42, capSize + 3); caption.setTextSize(capSize); if (subtitleView != null) { subtitleView.setFractionalTextSize(Math.max(0.035f, capSize / 420f), false); } prefs.edit().putFloat("capSize", capSize).apply(); });
         stop.setOnClickListener(v -> stopPlayback(true));
         Button[] ctrls = {prev, playPauseBtn, cc, am, ap, next, stop};
         for (int i = 0; i < ctrls.length; i++) {
@@ -397,7 +422,7 @@ public class MainActivity extends Activity {
         player = new ExoPlayer.Builder(this)
                 .setTrackSelector(selector)
                 .build();
-        player.setVideoSurfaceView(videoSurface);
+        if (playerView != null) playerView.setPlayer(player);
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_BUFFERING) {
@@ -460,10 +485,23 @@ public class MainActivity extends Activity {
                 if (!txt.isEmpty()) caption.bringToFront();
                 cueEvents++;
                 long now = System.currentTimeMillis();
-                if (!txt.isEmpty() && now - lastCueLog > 15000) {
+                if (txt.isEmpty()) {
+                    emptyCueEvents++;
+                    if (emptyCueEvents <= 3 || now - lastCueLog > 30000) {
+                        lastCueLog = now;
+                        log("Legenda: cue chegou VAZIA (cues=" + cueGroup.cues.size()
+                                + ", vazias=" + emptyCueEvents + ", evento nº " + cueEvents
+                                + ") — a fonte manda faixa sem texto neste trecho");
+                    }
+                } else if (cueSamplesLogged < 3) {
+                    cueSamplesLogged++;
+                    lastCueLog = now;
+                    log("Legenda: cue com texto (" + txt.length() + " chars): \""
+                            + (txt.length() > 80 ? txt.substring(0, 80) + "…" : txt) + "\"");
+                } else if (now - lastCueLog > 30000) {
                     lastCueLog = now;
                     log("Legenda: cues chegando (" + cueGroup.cues.size()
-                            + " na tela, evento nº " + cueEvents + ")");
+                            + " na tela, evento nº " + cueEvents + ", vazias=" + emptyCueEvents + ")");
                 }
             }
             @Override public void onVideoSizeChanged(VideoSize size) {
@@ -472,7 +510,39 @@ public class MainActivity extends Activity {
                 adjustVideoSize();
             }
             @Override public void onTracksChanged(Tracks tracks) {
-                log("Player: faixas atualizadas, legenda=" + countTextTracks());
+                StringBuilder sig = new StringBuilder();
+                Tracks.Group firstText = null; int firstTextIdx = -1; boolean anyTextSelected = false;
+                for (Tracks.Group g : tracks.getGroups()) {
+                    if (g.getType() != C.TRACK_TYPE_TEXT) continue;
+                    for (int i = 0; i < g.length; i++) {
+                        Format f = g.getTrackFormat(i);
+                        sig.append(f.sampleMimeType).append("/").append(f.language)
+                           .append("/").append(f.label).append("/sel=").append(g.isTrackSelected(i))
+                           .append("/sup=").append(g.isTrackSupported(i)).append(";");
+                        if (firstText == null && g.isTrackSupported(i)) { firstText = g; firstTextIdx = i; }
+                        if (g.isTrackSelected(i)) anyTextSelected = true;
+                    }
+                }
+                if (!sig.toString().equals(lastTrackLogSig)) {
+                    lastTrackLogSig = sig.toString();
+                    log("Player: faixas de legenda=" + countTextTracks()
+                            + (sig.length() == 0 ? " (nenhuma)" : " [" + sig + "]"));
+                }
+                // CEA-608/708 muitas vezes vem sem idioma/role e o seletor não
+                // escolhe sozinho: se há faixa de texto suportada e nenhuma
+                // selecionada, liga a primeira (legenda é o coração do app).
+                if (firstText != null && !anyTextSelected && player != null
+                        && !player.getTrackSelectionParameters().disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
+                    try {
+                        player.setTrackSelectionParameters(player.getTrackSelectionParameters()
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .setOverrideForType(new TrackSelectionOverride(
+                                        firstText.getMediaTrackGroup(), firstTextIdx))
+                                .build());
+                        log("Legenda: faixa de texto ligada automaticamente (nenhuma estava selecionada)");
+                    } catch (Exception e) { log("Legenda: erro ao ligar automática " + e); }
+                }
             }
         });
     }
@@ -504,8 +574,7 @@ public class MainActivity extends Activity {
             float ratio = (float) videoW / videoH;
             int w = fw, h = Math.round(fw / ratio);
             if (h > fh) { h = fh; w = Math.round(fh * ratio); }
-            FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
-            videoSurface.setLayoutParams(p);
+            // PlayerView (RESIZE_MODE_FIT) cuida da proporção sozinho.
         });
     }
 
@@ -660,6 +729,42 @@ public class MainActivity extends Activity {
         testRow.addView(testBtn, tp);
         testRow.addView(removeBadBtn, lpW(0, dp(42), 1));
         pageChannels.addView(testRow, lpM(-1, -2, 4));
+        LinearLayout actionRow = new LinearLayout(this);
+        selectBtn = btn("☑ Selecionar", false);
+        selectBtn.setTextSize(13);
+        selectBtn.setOnClickListener(v -> setSelectMode(!selectMode));
+        exportBtn = btn("⬆ Exportar .m3u", false);
+        exportBtn.setTextSize(13);
+        exportBtn.setOnClickListener(v -> pickExport());
+        deleteAllBtn = btn("🗑 Apagar tudo", false);
+        deleteAllBtn.setTextSize(13);
+        deleteAllBtn.setContentDescription("Apagar todos os canais");
+        deleteAllBtn.setOnClickListener(v -> confirmDeleteAll());
+        LinearLayout.LayoutParams ap1 = lpW(0, dp(42), 1); ap1.rightMargin = dp(6);
+        LinearLayout.LayoutParams ap2 = lpW(0, dp(42), 1.1f); ap2.rightMargin = dp(6);
+        actionRow.addView(selectBtn, ap1);
+        actionRow.addView(exportBtn, ap2);
+        actionRow.addView(deleteAllBtn, lpW(0, dp(42), 1));
+        pageChannels.addView(actionRow, lpM(-1, -2, 4));
+        selBar = new LinearLayout(this);
+        selBar.setVisibility(View.GONE);
+        selCount = tv("0 selecionados", 14, TEXT);
+        selCount.setSingleLine(true);
+        selBar.addView(selCount, lpW(0, dp(42), 1));
+        selAllBtn = btn("Todos da tela", false); selAllBtn.setTextSize(13);
+        selAllBtn.setOnClickListener(v -> {
+            for (Ch c : shown) selectedUrls.add(c.url);
+            updateSelBar(); refresh();
+        });
+        selDeleteBtn = btn("🗑 Excluir", true); selDeleteBtn.setTextSize(13);
+        selDeleteBtn.setOnClickListener(v -> confirmDeleteSelected());
+        selCancelBtn = btn("Cancelar", false); selCancelBtn.setTextSize(13);
+        selCancelBtn.setOnClickListener(v -> setSelectMode(false));
+        for (Button b : new Button[]{selAllBtn, selDeleteBtn, selCancelBtn}) {
+            LinearLayout.LayoutParams bp = lp(-2, dp(42)); bp.leftMargin = dp(6);
+            selBar.addView(b, bp);
+        }
+        pageChannels.addView(selBar, lpM(-1, -2, 4));
         testStatus = tv("", 13, MUTED);
         testStatus.setSingleLine(true);
         testStatus.setEllipsize(TextUtils.TruncateAt.END);
@@ -685,9 +790,24 @@ public class MainActivity extends Activity {
         list.setDivider(null);
         list.setDividerHeight(dp(8));
         pageChannels.addView(list, lpW(-1, 0, 1));
-        list.setOnItemClickListener((p, v, pos, id) -> play(shown.get(pos)));
+        list.setOnItemClickListener((p, v, pos, id) -> {
+            Ch c = shown.get(pos);
+            if (selectMode) {
+                if (selectedUrls.contains(c.url)) selectedUrls.remove(c.url);
+                else selectedUrls.add(c.url);
+                updateSelBar();
+                if (channelAdapter != null) channelAdapter.notifyDataSetChanged();
+            } else play(c);
+        });
         list.setOnItemLongClickListener((p, v, pos, id) -> {
             Ch c = shown.get(pos);
+            if (!selectMode) {
+                setSelectMode(true);
+                selectedUrls.add(c.url);
+                updateSelBar();
+                refresh();
+                return true;
+            }
             if (favs.contains(c.url)) favs.remove(c.url); else favs.add(c.url);
             prefs.edit().putStringSet("favs", favs).apply();
             toast(favs.contains(c.url) ? "⭐ Favoritado: " + c.name : "Removido dos favoritos");
@@ -695,7 +815,7 @@ public class MainActivity extends Activity {
             refresh();
             return true;
         });
-        TextView hint = tv("Toque: assistir  •  Toque longo: favoritar ⭐", 12, MUTED);
+        TextView hint = tv("Toque: assistir  •  Toque longo: selecionar vários  •  ★ favorita", 12, MUTED);
         hint.setSingleLine(true);
         pageChannels.addView(hint);
     }
@@ -827,6 +947,151 @@ public class MainActivity extends Activity {
         logFilterCounts("exclusão sem sinal");
     }
 
+    void setSelectMode(boolean on) {
+        selectMode = on;
+        if (!on) selectedUrls.clear();
+        if (selBar != null) selBar.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (selectBtn != null) selectBtn.setText(on ? "☑ Selecionando…" : "☑ Selecionar");
+        updateSelBar();
+        refresh();
+    }
+
+    void updateSelBar() {
+        if (selCount != null) selCount.setText(selectedUrls.size() + " selecionado(s)");
+    }
+
+    void confirmDeleteSelected() {
+        if (selectedUrls.isEmpty()) { toast("Nenhum canal selecionado"); return; }
+        int favSel = 0;
+        for (Ch c : channels) if (selectedUrls.contains(c.url) && favs.contains(c.url)) favSel++;
+        new AlertDialog.Builder(this)
+                .setTitle("Excluir " + selectedUrls.size() + " canal(is)?")
+                .setMessage("Eles saem da biblioteca deste aparelho."
+                        + (favSel > 0 ? "\n⚠ " + favSel + " deles é favorito e também sai." : "")
+                        + "\nNão dá pra desfazer (dá pra importar a lista de novo).")
+                .setPositiveButton("Excluir", (d, w) -> {
+                    int before = channels.size();
+                    List<Ch> kept = new ArrayList<>();
+                    for (Ch c : channels) if (!selectedUrls.contains(c.url)) kept.add(c);
+                    channels = kept;
+                    favs.removeAll(selectedUrls);
+                    prefs.edit().putStringSet("favs", favs).apply();
+                    savePlaylist(serializePlaylist());
+                    saveHealth();
+                    groupBarSignature = "";
+                    log("Seleção: " + (before - channels.size()) + " canais excluídos em lote; restam " + channels.size());
+                    toast("🗑 " + (before - channels.size()) + " excluídos. Restam " + channels.size() + ".");
+                    setSelectMode(false);
+                })
+                .setNegativeButton("Cancelar", null).show();
+    }
+
+    String serializePlaylist(List<Ch> list) {
+        StringBuilder sb = new StringBuilder("#EXTM3U\n");
+        for (Ch c : list) {
+            String g = c.group == null ? "Sem grupo" : c.group.replace("\"", "'").replace("\n", " ");
+            String n = c.name == null ? "Canal" : c.name.replace("\n", " ");
+            sb.append("#EXTINF:-1 group-title=\"").append(g).append("\"");
+            if (c.lang != null && !c.lang.isEmpty())
+                sb.append(" tvg-language=\"").append(c.lang.replace("\"", "'")).append("\"");
+            if (c.country != null && !c.country.isEmpty())
+                sb.append(" tvg-country=\"").append(c.country.replace("\"", "'")).append("\"");
+            if (c.logo != null && !c.logo.isEmpty())
+                sb.append(" tvg-logo=\"").append(c.logo.replace("\"", "'")).append("\"");
+            sb.append(",").append(n).append("\n");
+            sb.append(c.url).append("\n");
+        }
+        return sb.toString();
+    }
+
+    void confirmDeleteAll() {
+        if (channels.isEmpty()) { toast("Nenhum canal pra apagar"); return; }
+        int favCount = 0;
+        for (Ch c : channels) if (favs.contains(c.url)) favCount++;
+        final int total = channels.size(), favsN = favCount;
+        new AlertDialog.Builder(this)
+                .setTitle("⚠ Apagar TODOS os canais?")
+                .setMessage("Vão sair os " + total + " canais salvos neste aparelho"
+                        + (favsN > 0 ? ", incluindo " + favsN + " favorito(s)" : "")
+                        + ".\n\nNão dá pra desfazer. Se quiser guardar, exporta o .m3u antes ⬆")
+                .setPositiveButton("Continuar", (d, w) -> new AlertDialog.Builder(this)
+                        .setTitle("Tem certeza mesmo?")
+                        .setMessage("Apagar os " + total + " canais de vez?")
+                        .setPositiveButton("🗑 Apagar tudo", (d2, w2) -> deleteAllChannels())
+                        .setNegativeButton("Cancelar", null).show())
+                .setNegativeButton("Cancelar", null).show();
+    }
+
+    void deleteAllChannels() {
+        int total = channels.size();
+        channels = new ArrayList<>();
+        shown.clear();
+        selectedUrls.clear();
+        favs.clear();
+        prefs.edit().putStringSet("favs", favs).apply();
+        savePlaylist("#EXTM3U\n");
+        saveHealth();
+        group = "Todos"; favOnly = false; brOnly = false; signalOnly = false;
+        groupBarSignature = "";
+        setSelectMode(false);
+        syncChips();
+        refresh();
+        if (insertStatus != null) setInsertStatus("Lista limpa. Adiciona uma nova quando quiser 🙂", MUTED);
+        log("Apagar tudo: " + total + " canais excluídos pelo usuário (favoritos incluídos)");
+        toast("🗑 " + total + " canais apagados.");
+    }
+
+    void pickExport() {
+        if (channels.isEmpty()) { toast("Nenhum canal pra exportar"); return; }
+        List<Ch> favList = new ArrayList<>(), brList = new ArrayList<>();
+        for (Ch c : channels) {
+            if (favs.contains(c.url)) favList.add(c);
+            if (c.isBrazilPortuguese()) brList.add(c);
+        }
+        String[] opts = {
+            "Todos os canais (" + channels.size() + ")",
+            "Só os da tela/filtro atual (" + shown.size() + ")",
+            "Só favoritos (" + favList.size() + ")",
+            "Só Brasil/Português (" + brList.size() + ")",
+            "Só com sinal confirmado (" + countHealth(1) + ")"
+        };
+        new AlertDialog.Builder(this).setTitle("Exportar .m3u pra compartilhar")
+                .setItems(opts, (d, w) -> {
+                    List<Ch> out;
+                    if (w == 0) out = channels;
+                    else if (w == 1) out = new ArrayList<>(shown);
+                    else if (w == 2) out = favList;
+                    else if (w == 3) out = brList;
+                    else { out = new ArrayList<>(); for (Ch c : channels) if (c.health == 1) out.add(c); }
+                    exportM3u(out, opts[w]);
+                }).show();
+    }
+
+    int countHealth(int h) { int n = 0; for (Ch c : channels) if (c.health == h) n++; return n; }
+
+    void exportM3u(List<Ch> out, String label) {
+        if (out.isEmpty()) { toast("Nada pra exportar nessa opção"); return; }
+        try {
+            File dir = new File(getCacheDir(), "export");
+            if (!dir.exists()) dir.mkdirs();
+            File f = new File(dir, "lumetv-canais.m3u");
+            try (FileOutputStream os = new FileOutputStream(f)) {
+                os.write(serializePlaylist(out).getBytes("UTF-8"));
+            }
+            log("Exportar: " + out.size() + " canais (" + label + ") em lumetv-canais.m3u");
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("audio/x-mpegurl");
+            i.putExtra(Intent.EXTRA_SUBJECT, "Canais do LumeTV (" + out.size() + ")");
+            i.putExtra(Intent.EXTRA_STREAM,
+                    Uri.parse("content://" + getPackageName() + ".files/export.m3u"));
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(i, "Enviar lista .m3u"));
+        } catch (Exception e) {
+            log("Exportar: ERRO " + e);
+            toast("Não consegui exportar 😢 Detalhes em Logs.");
+        }
+    }
+
     boolean probe(Ch c) {
         HttpURLConnection conn = null;
         try {
@@ -927,22 +1192,8 @@ public class MainActivity extends Activity {
         pageInsert.addView(tv("Por padrão, cada lista ou canal novo SOMA aos que já estão no aparelho "
                 + "(sem duplicar o mesmo link). Substituir só se você ligar o modo acima.", 15, MUTED));
 
-        Button clearBtn = btn("🗑 Limpar lista (apagar todos os canais)", false);
-        clearBtn.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle("Limpar lista?")
-                .setMessage("Apaga os " + channels.size() + " canais salvos neste aparelho. "
-                        + "Favoritos também são apagados. Não dá pra desfazer.")
-                .setPositiveButton("Apagar tudo", (d, w) -> {
-                    channels = new ArrayList<>();
-                    favs.clear();
-                    prefs.edit().putStringSet("favs", favs).apply();
-                    savePlaylist("#EXTM3U\n");
-                    group = "Todos"; favOnly = false; brOnly = false; signalOnly = false; syncChips();
-                    refresh();
-                    setInsertStatus("Lista limpa. Adiciona uma nova quando quiser 🙂", MUTED);
-                    log("Lista limpa pelo usuário");
-                })
-                .setNegativeButton("Cancelar", null).show());
+        Button clearBtn = btn("🗑 Apagar todos os canais", false);
+        clearBtn.setOnClickListener(v -> confirmDeleteAll());
         pageInsert.addView(clearBtn, lpM(-1, -2, 10));
 
         autoRemoveBox = new CheckBox(this);
@@ -1500,18 +1751,27 @@ public class MainActivity extends Activity {
                         col.addView(g);
                         col.addView(badge);
                         row.addView(col, lpW(0, -2, 1));
+                        CheckBox check = new CheckBox(MainActivity.this);
+                        check.setClickable(false);
+                        check.setFocusable(false);
+                        check.setVisibility(View.GONE);
+                        row.addView(check, 0);
                         TextView star = tv("☆", 26, MUTED);
                         star.setGravity(Gravity.CENTER);
                         star.setPadding(dp(10), dp(8), dp(4), dp(8));
                         star.setContentDescription("Favoritar");
                         row.addView(star);
-                        h = new Object[]{n, g, badge, star, img, letter};
+                        h = new Object[]{n, g, badge, star, img, letter, check};
                         row.setTag(h);
                     }
                     TextView n = (TextView) h[0], g = (TextView) h[1], badge = (TextView) h[2];
                     TextView star = (TextView) h[3];
                     ImageView img = (ImageView) h[4];
                     TextView letter = (TextView) h[5];
+                    CheckBox check = (CheckBox) h[6];
+                    check.setVisibility(selectMode ? View.VISIBLE : View.GONE);
+                    check.setChecked(selectedUrls.contains(c.url));
+                    row.setBackground(rounded(selectMode && selectedUrls.contains(c.url) ? SURFACE2 : SURFACE, 18));
                     n.setText(c.name);
                     String meta = c.group;
                     if (!c.lang.isEmpty()) meta += "  •  " + c.lang;
@@ -1690,7 +1950,7 @@ public class MainActivity extends Activity {
         Ch c = currentCh;
         if (c == null) return;
         ensurePlayer();
-        caption.setText(""); caption.setVisibility(View.GONE); if (subtitleView != null) subtitleView.setCues(null); cueEvents = 0; lastCueLog = 0;
+        caption.setText(""); caption.setVisibility(View.GONE); if (subtitleView != null) subtitleView.setCues(null); cueEvents = 0; lastCueLog = 0; emptyCueEvents = 0; cueSamplesLogged = 0; lastTrackLogSig = "";
         status.setText(retryCount == 0 ? "Carregando…" : "Tentando de novo (" + retryCount + "/3)…");
         status.setTextColor(MUTED);
         resumeBtn.setVisibility(View.GONE);
@@ -1722,6 +1982,13 @@ public class MainActivity extends Activity {
             player.setMediaSource(mediaSource);
             player.prepare();
             player.play();
+            final Ch playingCh = c;
+            handler.postDelayed(() -> {
+                if (currentCh == playingCh && player != null && player.isPlaying()
+                        && countTextTracks() > 0 && cueEvents == 0)
+                    log("Legenda: faixa existe mas NENHUMA cue chegou em 20s "
+                            + "(fonte não manda texto ou manda só em trechos com fala)");
+            }, 20000);
         } catch (Exception e) {
             status.setText("Não deu play 😢 " + e.getMessage());
             status.setTextColor(ERR);
@@ -1759,6 +2026,8 @@ public class MainActivity extends Activity {
     void checkUpdates(boolean manual) {
         if (manual) {
             if (updateBtn != null) { updateBtn.setEnabled(false); updateBtn.setText("🔄 Procurando…"); }
+            if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(false); headerUpdateBtn.setText("⏳"); }
+            toast("🔄 Procurando atualização…");
             if (updateStatus != null) updateStatus.setText("Procurando atualização…");
             log("Atualização: checagem manual pedida pelo usuário");
         }
@@ -1790,6 +2059,7 @@ public class MainActivity extends Activity {
                     final int remoteCodeF = remoteCode;
                     runOnUiThread(() -> {
                         if (updateBtn != null) { updateBtn.setEnabled(true); updateBtn.setText("🔄 Procurar atualizações"); }
+                        if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(true); headerUpdateBtn.setText("🔄"); }
                         if (remoteCodeF > VERSION_CODE) {
                             if (updateStatus != null)
                                 updateStatus.setText("Nova versão disponível: " + remoteF + " ✨");
@@ -1811,6 +2081,7 @@ public class MainActivity extends Activity {
                 } else if (manual) {
                     runOnUiThread(() -> {
                         if (updateBtn != null) { updateBtn.setEnabled(true); updateBtn.setText("🔄 Procurar atualizações"); }
+                        if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(true); headerUpdateBtn.setText("🔄"); }
                         if (updateStatus != null) updateStatus.setText("Não consegui ler a versão no GitHub 😢 Tenta de novo.");
                     });
                     log("Atualização: versao.json sem campos esperados");
@@ -1819,6 +2090,7 @@ public class MainActivity extends Activity {
                 log("Atualização: não consegui conferir (" + e.getMessage() + ")");
                 if (manual) runOnUiThread(() -> {
                     if (updateBtn != null) { updateBtn.setEnabled(true); updateBtn.setText("🔄 Procurar atualizações"); }
+                        if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(true); headerUpdateBtn.setText("🔄"); }
                     if (updateStatus != null)
                         updateStatus.setText("Erro ao procurar atualização 😢 Confere a internet e tenta de novo.");
                     toast("Erro ao procurar atualização 😢");

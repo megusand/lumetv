@@ -1,1 +1,1 @@
-{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Layout compacto pra fonte grande (navegacao inferior, chips rolaveis, controles do player em icones), legenda com SubtitleView oficial e botao pra excluir canais sem sinal.", "versionCode": 8, "versionName": "1.7"}
+{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Legenda com PlayerView oficial e faixa ligada sozinha, apagar tudo/selecao em lote, exportar .m3u, botao de atualizacao no topo.", "versionCode": 9, "versionName": "1.8"}

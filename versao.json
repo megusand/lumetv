@@ -1,1 +1,1 @@
-{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Player mais robusto (cabecalhos de navegador, tenta de novo sozinho) e listas agora somam sem apagar os canais antigos.", "versionCode": 5, "versionName": "1.4"}
+{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Player novo (ExoPlayer): muito mais canal toca, inclusive http e link com token. Filtro Brasil/Portugues, lista gigante sem travar e botao Procurar atualizacoes.", "versionCode": 6, "versionName": "1.5"}

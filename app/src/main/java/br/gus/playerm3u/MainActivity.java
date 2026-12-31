@@ -34,14 +34,14 @@ import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.SubtitleView;
 
 /**
- * LumeTV v3.2 — player M3U pessoal, foco em legenda.
+ * LumeTV v3.3 — player M3U pessoal, foco em legenda.
  * Redesign: navy profundo + lima, cards com logo, saúde do canal visível.
  * Sem lista embutida: os links são do usuário e ficam só no aparelho.
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.2";
-    static final int VERSION_CODE = 16;
+    static final String VERSION = "3.3";
+    static final int VERSION_CODE = 17;
 
     // Paleta v1.6: navy profundo + lima (inspiração: apps de TV polidos,
     // sem copiar marca/asset de ninguém). Lima só no que importa: ação,
@@ -435,7 +435,7 @@ public class MainActivity extends Activity {
     int selType = -1; // -1 tudo 0 ao vivo 1 filmes 2 séries 3 on demand
     String seriesKey = null, seriesName = null;
     Button typeAllBtn, typeLiveBtn, typeVodBtn, typeMovieBtn, typeSeriesBtn, seriesBackBtn;
-    LinearLayout headerBar, tabsBar, playerRow, playerRow2, seekRow;
+    LinearLayout headerBar, tabsBar, playerRow, playerRow2, seekRow, iconRowView;
     ImageButton fsBtn, pipBtn, qualityBtn, subMenuBtn, liveCapBtn;
     Button fsExitBtn;
     SeekBar seekBar; TextView timeCur, timeLeft; boolean seeking = false;
@@ -465,6 +465,8 @@ public class MainActivity extends Activity {
     boolean replaceMode = false;
     Ch currentCh;
     int retryCount = 0;
+    int liveReconnects = 0; // v3.3: reconexões seguidas do ao vivo
+    boolean backfillRunning = false;
     final Handler handler = new Handler(Looper.getMainLooper());
     Runnable retryTask;
     ProgressBar progress;
@@ -813,7 +815,7 @@ public class MainActivity extends Activity {
 
         retryBtn = btn("Tentar de novo", true);
         retryBtn.setVisibility(View.GONE);
-        retryBtn.setOnClickListener(v -> { if (currentCh != null) { retryCount = 0; startPlayback(); } });
+        retryBtn.setOnClickListener(v -> { if (currentCh != null) { retryCount = 0; liveReconnects = 0; startPlayback(); } });
         FrameLayout.LayoutParams rtLp = new FrameLayout.LayoutParams(-2, dp(48),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         rtLp.bottomMargin = dp(150);
@@ -877,15 +879,26 @@ public class MainActivity extends Activity {
         liveBadge.setText("AO VIVO");
         liveBadge.setVisibility(View.GONE);
         liveBadge.setTag("liveBadge");
-        iconRow.addView(liveBadge);
-        View sp = new View(this);
-        iconRow.addView(sp, lpW(0, 1, 1));
+        // v3.3: selo AO VIVO fora da fileira de ícones — ele empurrava o
+        // botão de tela cheia (último) pra fora da tela e o Gus não achava.
+        // Selo vai no topo, ao lado do título.
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        overlayTop.removeView(playerTitle);
+        topRow.addView(playerTitle, lpW(0, -2, 1));
+        LinearLayout.LayoutParams badgeLp = lp(-2, -2); badgeLp.leftMargin = dp(8);
+        topRow.addView(liveBadge, badgeLp);
+        overlayTop.addView(topRow, 0);
+        // Botões com peso: dividem a largura disponível em qualquer tela/
+        // fonte, alvo de toque >=48dp em telas comuns e NENHUM cortado.
         for (ImageButton b : new ImageButton[]{favPlayerBtn, qualityBtn, subMenuBtn,
                 liveCapBtn, pipBtn, fsBtn}) {
-            LinearLayout.LayoutParams bp = lp(dp(48), dp(48)); bp.leftMargin = dp(2);
+            LinearLayout.LayoutParams bp = lpW(0, dp(52), 1); bp.leftMargin = dp(2);
+            b.setMinimumWidth(dp(44)); b.setMinimumHeight(dp(52));
             iconRow.addView(b, bp);
         }
         playerRow = iconRow;
+        iconRowView = iconRow;
         overlayBottom.addView(iconRow);
         overlayControls.addView(overlayBottom,
                 new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
@@ -989,8 +1002,8 @@ public class MainActivity extends Activity {
             nextBtn.setContentDescription(vod ? "Avançar 10 segundos" : "Próximo canal");
         }
         if (seekRow != null && !vod) seekRow.setVisibility(View.GONE);
-        if (overlayBottom != null) {
-            View badge = overlayBottom.findViewWithTag("liveBadge");
+        if (overlayTop != null) {
+            View badge = overlayTop.findViewWithTag("liveBadge");
             if (badge != null) badge.setVisibility(
                     currentCh != null && !vod ? View.VISIBLE : View.GONE);
         }
@@ -1006,8 +1019,16 @@ public class MainActivity extends Activity {
                 .setIgnoredTextSelectionFlags(0)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .setSelectUndeterminedTextLanguage(true));
+        // v3.3: buffer maior — rede/fonte instável de .ts ao vivo não pode
+        // derrubar a transmissão por qualquer soluço.
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(30000, 120000, 2500, 5000)
+                .setTargetBufferBytes(64 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build();
         player = new ExoPlayer.Builder(this)
                 .setTrackSelector(selector)
+                .setLoadControl(loadControl)
                 .build();
         if (videoSurface != null) player.setVideoSurfaceView(videoSurface);
         player.addListener(new Player.Listener() {
@@ -1017,6 +1038,11 @@ public class MainActivity extends Activity {
                     pokeControls();
                 } else if (state == Player.STATE_READY) {
                     retryCount = 0;
+                    if (liveReconnects > 0) {
+                        log("Player: transmissão ao vivo recuperada após "
+                                + liveReconnects + " reconexão(ões)");
+                        liveReconnects = 0;
+                    }
                     if (retryBtn != null) retryBtn.setVisibility(View.GONE);
                     int subs = countTextTracks();
                     showStatus(subs > 0
@@ -1027,8 +1053,14 @@ public class MainActivity extends Activity {
                     log("Player: tocando (ExoPlayer), faixas de legenda=" + subs);
                     markHealth(currentCh, 1);
                 } else if (state == Player.STATE_ENDED) {
-                    showStatus("Fim da transmissão", TEXT, false);
-                    setControlsVisible(true);
+                    // v3.3: .ts ao vivo "termina" do nada quando a fonte
+                    // fecha a conexão — isso não é fim, é queda. Reconecta.
+                    if (currentCh != null && currentCh.type == TYPE_LIVE)
+                        scheduleLiveReconnect("fim da transmissão (STATE_ENDED)");
+                    else {
+                        showStatus("Fim da transmissão", TEXT, false);
+                        setControlsVisible(true);
+                    }
                 }
             }
             @Override public void onIsPlayingChanged(boolean isPlaying) {
@@ -1040,7 +1072,9 @@ public class MainActivity extends Activity {
                 log("Player: ERRO ExoPlayer code=" + error.errorCode
                         + " (" + error.getErrorCodeName() + ") " + error.getMessage()
                         + " (tentativa " + (retryCount + 1) + ")");
-                if (currentCh != null && retryCount < 3) {
+                if (currentCh != null && currentCh.type == TYPE_LIVE) {
+                    scheduleLiveReconnect("erro " + error.getErrorCodeName());
+                } else if (currentCh != null && retryCount < 3) {
                     retryCount++;
                     int wait = retryCount * 2;
                     showStatus("Conexão falhou. Tentando de novo em "
@@ -1174,11 +1208,58 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** v3.3: ao vivo caiu (ENDED/erro) — reconecta sozinho com espera
+     *  crescente; a cada 3 quedas seguidas troca pra próxima fonte do
+     *  mesmo canal. Só desiste depois de 12 tentativas seguidas. */
+    void scheduleLiveReconnect(String motivo) {
+        if (currentCh == null || currentCh.type != TYPE_LIVE) return;
+        if (retryTask != null) handler.removeCallbacks(retryTask);
+        liveReconnects++;
+        if (liveReconnects > 12) {
+            markHealth(currentCh, 2);
+            showStatus("Transmissão caiu e não voltou. Tenta de novo ou troca a fonte em Qualidade.", ERR, false);
+            setControlsVisible(true);
+            if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
+            log("Player: ao vivo desistiu após 12 reconexões (" + motivo + ")");
+            liveReconnects = 0;
+            return;
+        }
+        int wait = Math.min(15, 1 << Math.min(4, liveReconnects - 1)); // 1,2,4,8,15…
+        boolean trocaFonte = liveReconnects % 3 == 0;
+        showStatus("Reconectando… (" + liveReconnects + ")", WARN, false);
+        log("Player: ao vivo caiu (" + motivo + "), reconectando em " + wait
+                + "s (tentativa " + liveReconnects + "/12"
+                + (trocaFonte ? ", trocando de fonte" : "") + ")");
+        final Ch alvo = currentCh;
+        retryTask = () -> {
+            if (currentCh != alvo) return;
+            if (trocaFonte) {
+                List<Ch> vars = variantsOf(alvo);
+                if (vars.size() > 1) {
+                    int idx = 0;
+                    for (int i = 0; i < vars.size(); i++)
+                        if (vars.get(i).url.equals(alvo.url)) idx = i;
+                    Ch next = vars.get((idx + 1) % vars.size());
+                    next.variants = vars.size();
+                    next.fav = alvo.fav;
+                    currentCh = next;
+                    if (playerTitle != null) playerTitle.setText(next.name);
+                    prefs.edit().putString("lastName", next.name)
+                            .putString("lastUrl", next.url).apply();
+                    log("Player: trocando pra outra fonte do canal: " + next.name);
+                }
+            }
+            startPlayback();
+        };
+        handler.postDelayed(retryTask, wait * 1000L);
+    }
+
     void stopPlayback(boolean byUser) {
         saveProgress(true);
         if (retryTask != null) handler.removeCallbacks(retryTask);
         currentCh = null;
         retryCount = 0;
+        liveReconnects = 0;
         if (retryBtn != null) retryBtn.setVisibility(View.GONE);
         if (player != null) player.stop();
         caption.setText(""); caption.setVisibility(View.GONE); if (subtitleView != null) subtitleView.setCues(null);
@@ -1202,6 +1283,19 @@ public class MainActivity extends Activity {
     @Override public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         adjustVideoSize();
+        adjustIconRow();
+    }
+
+    /** Fileira de ícones: em paisagem/tela larga não estica os botões;
+     *  em retrato estreito os pesos garantem que nenhum é cortado. */
+    void adjustIconRow() {
+        if (iconRowView == null) return;
+        iconRowView.post(() -> {
+            int wDp = (int) (iconRowView.getWidth()
+                    / getResources().getDisplayMetrics().density);
+            int pad = Math.max(0, (wDp - 380) / 2);
+            iconRowView.setPadding(dp(pad), 0, dp(pad), 0);
+        });
     }
 
     @Override protected void onUserLeaveHint() {
@@ -1322,6 +1416,7 @@ public class MainActivity extends Activity {
         root.setPadding(fullscreen ? 0 : dp(10), fullscreen ? 0 : dp(6),
                 fullscreen ? 0 : dp(10), fullscreen ? 0 : dp(4));
         handler.postDelayed(this::adjustVideoSize, 250);
+        handler.postDelayed(this::adjustIconRow, 260);
         log("Player: tela cheia " + (fullscreen ? "ligada" : "desligada"));
     }
 
@@ -2183,57 +2278,88 @@ public class MainActivity extends Activity {
     }
 
     /** Classifica biblioteca antiga; na v3.1 reclassifica TUDO uma vez,
-     *  porque a base_key antiga separava variantes (H.265 x FHD). */
+     *  porque a base_key antiga separava variantes (H.265 x FHD).
+     *  v3.3: checkpoint persistido (commit síncrono a cada lote) — se o
+     *  app fechar no meio, retoma de onde parou em vez de recomeçar do
+     *  zero a cada abertura (290 mil itens levavam minutos repetidos).
+     *  Lote maior, só grava linha que mudou, flag final com commit(). */
     void backfillTypesAsync() {
+        if (backfillRunning) return;
         boolean full = !prefs.getBoolean("baseKeyV31", false);
-        long pending = full ? totalChannels
+        long checkpoint = full ? prefs.getLong("baseKeyV31Rowid", 0) : 0;
+        long pending = full
+                ? dbCount("SELECT COUNT(*) FROM channels WHERE rowid>?", new String[]{String.valueOf(checkpoint)})
                 : dbCount("SELECT COUNT(*) FROM channels WHERE base_key IS NULL OR base_key=''", null);
         if (pending == 0) {
-            if (full) prefs.edit().putBoolean("baseKeyV31", true).apply();
+            if (full) prefs.edit().putBoolean("baseKeyV31", true)
+                    .remove("baseKeyV31Rowid").commit();
             return;
         }
+        backfillRunning = true;
+        final long startRowid = checkpoint;
+        if (full && checkpoint > 0)
+            log("Unificando variantes: retomando do checkpoint (rowid " + checkpoint
+                    + "), faltam " + pending + " itens");
         new Thread(() -> {
-            long done = 0, lastRowid = 0;
+            long done = 0, changed = 0, lastRowid = startRowid, lastLog = 0;
             try {
                 SQLiteStatement upd = db.compileStatement(
                         "UPDATE channels SET type=?, base_key=?, season=?, episode=? WHERE url=?");
                 while (true) {
                     List<Ch> batch = new ArrayList<>();
+                    List<Object[]> old = new ArrayList<>();
                     String sql = full
-                            ? "SELECT rowid,name,grp,url FROM channels WHERE rowid>? ORDER BY rowid LIMIT 5000"
-                            : "SELECT rowid,name,grp,url FROM channels WHERE base_key IS NULL OR base_key='' LIMIT 5000";
+                            ? "SELECT rowid,name,grp,url,type,base_key,season,episode FROM channels WHERE rowid>? ORDER BY rowid LIMIT 20000"
+                            : "SELECT rowid,name,grp,url,type,base_key,season,episode FROM channels WHERE base_key IS NULL OR base_key='' LIMIT 20000";
                     try (Cursor cur = db.rawQuery(sql,
                             full ? new String[]{String.valueOf(lastRowid)} : null)) {
                         while (cur.moveToNext()) {
                             lastRowid = cur.getLong(0);
                             batch.add(new Ch(cur.getString(1), cur.getString(2), cur.getString(3)));
+                            old.add(new Object[]{cur.getInt(4),
+                                    cur.getString(5) == null ? "" : cur.getString(5),
+                                    cur.getInt(6), cur.getInt(7)});
                         }
                     }
                     if (batch.isEmpty()) break;
                     db.beginTransaction();
                     try {
-                        for (Ch c : batch) {
+                        for (int i = 0; i < batch.size(); i++) {
+                            Ch c = batch.get(i);
                             classifyInto(c);
+                            Object[] o = old.get(i);
+                            if ((Integer) o[0] == c.type && o[1].equals(c.baseKey)
+                                    && (Integer) o[2] == c.season && (Integer) o[3] == c.episode)
+                                continue; // já estava certo: não grava
                             upd.clearBindings();
                             upd.bindLong(1, c.type); upd.bindString(2, c.baseKey);
                             upd.bindLong(3, c.season); upd.bindLong(4, c.episode);
                             upd.bindString(5, c.url);
                             upd.executeUpdateDelete();
+                            changed++;
                         }
                         db.setTransactionSuccessful();
                     } finally { db.endTransaction(); }
                     done += batch.size();
-                    if (done % 50000 < 5000)
-                        log("Unificando variantes v3.1: " + done + "/" + pending + " itens…");
+                    // checkpoint DEPOIS do lote gravado, síncrono: fechar o
+                    // app aqui não perde o progresso nem recomeça do zero.
+                    if (full) prefs.edit().putLong("baseKeyV31Rowid", lastRowid).commit();
+                    if (done - lastLog >= 50000) {
+                        lastLog = done;
+                        log("Unificando variantes: " + done + "/" + pending + " itens…");
+                    }
                 }
                 upd.close();
-                if (full) prefs.edit().putBoolean("baseKeyV31", true).apply();
+                if (full) prefs.edit().putBoolean("baseKeyV31", true)
+                        .remove("baseKeyV31Rowid").commit();
                 countCache.clear(); totalDirty = true;
-                log("Classificação v3.1: " + done + " itens (variantes unificadas por nome limpo)");
+                log("Classificação: " + done + " itens conferidos, " + changed
+                        + " atualizados (variantes unificadas; não roda de novo)");
                 runOnUiThread(() -> refresh());
             } catch (Exception e) {
-                log("Classificação v3.1: ERRO " + e + " (feitos " + done + ")");
-            }
+                log("Classificação: ERRO " + e + " (feitos " + done
+                        + "; retoma do checkpoint na próxima abertura)");
+            } finally { backfillRunning = false; }
         }).start();
     }
 
@@ -4057,6 +4183,7 @@ public class MainActivity extends Activity {
         currentCh = c;
         currentPos = pos;
         retryCount = 0;
+        liveReconnects = 0;
         if (retryTask != null) handler.removeCallbacks(retryTask);
         nowPlaying.setText("▶ " + c.name);
         if (playerTitle != null) playerTitle.setText(c.name);
@@ -4077,7 +4204,9 @@ public class MainActivity extends Activity {
         if (c == null) return;
         ensurePlayer();
         caption.setText(""); caption.setVisibility(View.GONE); if (subtitleView != null) subtitleView.setCues(null); cueEvents = 0; lastCueLog = 0; emptyCueEvents = 0; cueSamplesLogged = 0; lastTrackLogSig = "";
-        showStatus(retryCount == 0 ? "Carregando…" : "Tentando de novo (" + retryCount + "/3)…", TEXT, false);
+        showStatus(liveReconnects > 0 ? "Reconectando… (" + liveReconnects + ")"
+                : retryCount == 0 ? "Carregando…"
+                : "Tentando de novo (" + retryCount + "/3)…", TEXT, false);
         syncPlayerMode(); pokeControls();
         resumeBtn.setVisibility(View.GONE);
         if (retryBtn != null) retryBtn.setVisibility(View.GONE);

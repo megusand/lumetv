@@ -129,3 +129,17 @@ vez para `libs/`, que fica fora do repositório).
   contagem agrupada. Nada de "Canais (30k)" somando tudo.
 - Ícone adaptativo próprio (play lima em navy) e ícones vetoriais na
   interface, sem emoji.
+
+## v3.3 (31/12/2026)
+- Ao vivo que "para do nada" dizendo fim da transmissão: STATE_ENDED/
+  erro em canal ao vivo agora reconecta sozinho (espera 1/2/4/8/15s,
+  até 12 tentativas, trocando de fonte a cada 3 quedas), com pílula
+  "Reconectando…" e log. Buffer do ExoPlayer maior (30-120s, 64MB).
+- Botão de tela cheia sumido: o selo AO VIVO empurrava o último ícone
+  pra fora da tela. Selo foi pro topo (ao lado do título) e os ícones
+  dividem a largura com peso (nenhum cortado em 320dp+, alvo 52dp de
+  altura; em paisagem a fileira não estica).
+- Unificação de variantes recomeçava do zero a cada abertura (flag só
+  no fim; fechar no meio = minutos de novo nos 290 mil). Agora tem
+  checkpoint por rowid com commit síncrono a cada lote de 20 mil, só
+  grava linha que mudou e retoma de onde parou.

@@ -169,3 +169,28 @@ vez para `libs/`, que fica fora do repositório).
   quando há variante; queda repetida desce um degrau de qualidade;
   reconexão mais espaçada (2/3/5/8/12/15s), keep-alive e UA
   alternativo nas tentativas avançadas.
+
+## v3.6 (31/12/2026)
+- Redesign premium (identidade própria preto #080808/branco/vermelho
+  #E50914, charcoal #141414, graphite #202020, cinza #A0A0A0; sem
+  copiar marca/asset de streaming nenhum): navegação inferior em 5
+  seções — Home (Continuar assistindo + atalhos de categoria),
+  Biblioteca, Ao vivo (diretório em lista), Minha Lista (favoritos) e
+  Configurações (playlist/importação/atualizações/logs dentro).
+  Filme/série/on demand em grade de pôsteres responsiva (colunas pela
+  largura da tela, tablet/rotação inclusos; arte = tvg-logo da lista ou
+  letra de reserva, nada de conteúdo falso). Busca, filtros, categorias,
+  seleção/exportação e demais funções mantidas. Cantos discretos, sem
+  botão oval gigante, fade curto ao trocar de seção.
+- Tela cheia corrigida: janela ocupa o display inteiro
+  (decorFitsSystemWindows off + cutout shortEdges + flags LAYOUT_*),
+  container do vídeo = display (sem margem/canto), superfície
+  recalculada a cada mudança de layout do container (rotação/PiP) e
+  log com container/vídeo/superfície/modo. Proporção
+  Ajustar/Preencher/Esticar com matemática testada (2400x1080 tela,
+  1920x1080 vídeo: 1920x1080 / 2400x1350 / 2400x1080) e aviso na
+  pílula única do player (toast empilhava).
+- Ao vivo: diag mostrava servidor fechando .ts com banda alta e buffer
+  0; na 2ª queda seguida tenta a saída HLS (.m3u8) do mesmo canal
+  (painéis Xtream costumam servir os dois) antes de descer qualidade.
+- VERSION_CODE interno corrigido (estava 18 com manifesto 19).

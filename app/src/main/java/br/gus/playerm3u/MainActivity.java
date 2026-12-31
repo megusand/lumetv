@@ -41,20 +41,21 @@ import androidx.media3.ui.SubtitleView;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.5";
-    static final int VERSION_CODE = 18;
+    static final String VERSION = "3.6";
+    static final int VERSION_CODE = 20;
 
-    // Paleta v1.6: navy profundo + lima (inspiração: apps de TV polidos,
-    // sem copiar marca/asset de ninguém). Lima só no que importa: ação,
-    // seleção e sinal bom. Texto sobre lima é escuro (contraste).
-    static final int BG = Color.rgb(5, 10, 20);
-    static final int SURFACE = Color.rgb(13, 24, 43);
-    static final int SURFACE2 = Color.rgb(21, 37, 62);
-    static final int ACCENT = Color.rgb(163, 230, 53);
-    static final int ACCENT_SOFT = Color.rgb(190, 242, 100);
-    static final int ON_ACCENT = Color.rgb(10, 20, 5);
+    // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
+    // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
+    // branco, charcoal #141414, graphite #202020, cinza #A0A0A0.
+    // Vermelho só no que importa: ação primária, seleção, ao vivo.
+    static final int BG = Color.rgb(8, 8, 8);
+    static final int SURFACE = Color.rgb(20, 20, 20);
+    static final int SURFACE2 = Color.rgb(32, 32, 32);
+    static final int ACCENT = Color.rgb(229, 9, 20);
+    static final int ACCENT_SOFT = Color.rgb(255, 77, 85);
+    static final int ON_ACCENT = Color.WHITE;
     static final int TEXT = Color.WHITE;
-    static final int MUTED = Color.rgb(148, 170, 200);
+    static final int MUTED = Color.rgb(160, 160, 160);
     static final int OK = Color.rgb(74, 222, 128);
     static final int ERR = Color.rgb(248, 113, 113);
     static final int WARN = Color.rgb(251, 191, 36);
@@ -425,8 +426,9 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
 
     LinearLayout root, content, pageChannels, pageInsert, pagePlayer, pageLogs;
-    Button tabPlayer, tabChannels, tabInsert, tabLogs;
-    ListView list;
+    Button tabPlayer, tabChannels, tabInsert, tabLogs, tabLive, tabMyList;
+    int navDest = 1; // v3.6: 0 Home 1 Biblioteca 2 Ao vivo 3 Minha Lista 4 Configurações
+    GridView list;
     EditText search, urlIn, pasteIn;
     TextView status, nowPlaying, caption, insertStatus, channelsHeader, channelsSub, emptyText, logView;
     Button headerUpdateBtn, emptyBtn, favBtn, brBtn, allBtn, signalBtn, testBtn, fetchBtn, resumeBtn, retryBtn, replaceBtn, updateBtn, removeBadBtn;
@@ -450,6 +452,9 @@ public class MainActivity extends Activity {
     Button fsExitBtn;
     SeekBar seekBar; TextView timeCur, timeLeft; boolean seeking = false;
     boolean fullscreen = false;
+    String lastSurfaceLog = "";
+    View homeTitleView, homeSubView, homeScrollView;
+    boolean hlsSwapTried = false; // v3.6: fallback .ts -> .m3u8 uma vez por canal
     static class SubCue { long start, end; String text; }
     final List<SubCue> extSubs = new ArrayList<>();
     String extSubLabel = "";
@@ -515,7 +520,7 @@ public class MainActivity extends Activity {
         b.setTextColor(primary ? ON_ACCENT : TEXT);
         b.setTypeface(null, primary ? Typeface.BOLD : Typeface.NORMAL);
         b.setAllCaps(false);
-        b.setBackground(rounded(primary ? ACCENT : SURFACE2, 14));
+        b.setBackground(rounded(primary ? ACCENT : SURFACE2, 6));
         b.setPadding(dp(12), dp(8), dp(12), dp(8));
         b.setMinHeight(dp(44));
         b.setMinimumHeight(dp(44));
@@ -537,7 +542,7 @@ public class MainActivity extends Activity {
         e.setHintTextColor(Color.rgb(110, 130, 160));
         e.setTextColor(TEXT);
         e.setTextSize(17);
-        e.setBackground(rounded(SURFACE, 14));
+        e.setBackground(rounded(SURFACE, 6));
         e.setPadding(dp(12), dp(10), dp(12), dp(10));
         return e;
     }
@@ -609,10 +614,10 @@ public class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView mark = tv("▶", 15, ON_ACCENT);
         mark.setGravity(Gravity.CENTER);
-        mark.setBackground(rounded(ACCENT, 8));
+        mark.setBackground(rounded(ACCENT, 4));
         mark.setPadding(dp(8), dp(2), dp(8), dp(2));
         header.addView(mark);
-        TextView title = tv("  LumeTV", 20, TEXT);
+        TextView title = tv("  LumeTV", 22, ACCENT);
         title.setTypeface(null, Typeface.BOLD);
         title.setSingleLine(true);
         header.addView(title);
@@ -641,23 +646,32 @@ public class MainActivity extends Activity {
         LinearLayout tabs = new LinearLayout(this);
         tabsBar = tabs;
         tabs.setPadding(0, dp(4), 0, dp(2));
-        tabPlayer = btn("Assistir", false);
+        // v3.6 navegação premium em 5 seções (logs/playlist vivem em
+        // Configurações; nenhuma função removida)
+        tabPlayer = btn("Home", false);
         tabChannels = btn("Biblioteca", false);
-        tabInsert = btn("Lista", false);
-        tabLogs = btn("Logs", false);
-        Button[] allTabs = {tabPlayer, tabChannels, tabInsert, tabLogs};
+        tabLive = btn("Ao vivo", false);
+        tabMyList = btn("Minha Lista", false);
+        tabInsert = btn("Configurações", false);
+        tabLogs = btn("Logs", false); // acessado dentro de Configurações
+        Button[] allTabs = {tabPlayer, tabChannels, tabLive, tabMyList, tabInsert};
+        tabs.setBackgroundColor(Color.BLACK);
+        tabs.setPadding(0, dp(6), 0, dp(6));
         for (int i = 0; i < allTabs.length; i++) {
-            allTabs[i].setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 12); allTabs[i].setEllipsize(null);
-            allTabs[i].setPadding(dp(2), dp(2), dp(2), dp(2));
-            allTabs[i].setMinHeight(dp(48));
-            LinearLayout.LayoutParams p = lpW(0, dp(48), 1);
-            if (i < allTabs.length - 1) p.rightMargin = dp(6);
+            allTabs[i].setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 11);
+            allTabs[i].setEllipsize(null);
+            allTabs[i].setPadding(dp(1), dp(2), dp(1), dp(2));
+            allTabs[i].setMinHeight(dp(52));
+            allTabs[i].setBackgroundColor(Color.TRANSPARENT);
+            LinearLayout.LayoutParams p = lpW(0, dp(52), 1);
             tabs.addView(allTabs[i], p);
         }
         root.addView(tabs);
-        tabPlayer.setOnClickListener(v -> show(pagePlayer));
-        tabChannels.setOnClickListener(v -> show(pageChannels));
-        tabInsert.setOnClickListener(v -> show(pageInsert));
+        tabPlayer.setOnClickListener(v -> goNav(0));
+        tabChannels.setOnClickListener(v -> goNav(1));
+        tabLive.setOnClickListener(v -> goNav(2));
+        tabMyList.setOnClickListener(v -> goNav(3));
+        tabInsert.setOnClickListener(v -> goNav(4));
         tabLogs.setOnClickListener(v -> { show(pageLogs); logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN)); });
 
         subOffsetMs = prefs.getLong("subOffsetMs", 0);
@@ -669,9 +683,21 @@ public class MainActivity extends Activity {
         log("LumeTV v" + VERSION + " aberto (Android " + Build.VERSION.RELEASE + ")");
         migrateLegacyAsync();
         logFilterCounts("abertura");
-        show(totalChannels == 0 ? pageInsert : pageChannels);
+        if (totalChannels == 0) goNav(4); else goNav(0);
         refresh();
         checkUpdates(false);
+    }
+
+    /** v3.6: navegação nas 5 seções; cada destino configura o filtro
+     *  real da biblioteca (nada de tela falsa). */
+    void goNav(int dest) {
+        navDest = dest;
+        if (dest == 1) { selType = -1; favOnly = false; seriesKey = null; seriesName = null; }
+        else if (dest == 2) { selType = 0; favOnly = false; seriesKey = null; seriesName = null; }
+        else if (dest == 3) { selType = -1; favOnly = true; seriesKey = null; seriesName = null; }
+        if (dest == 0) show(pagePlayer);
+        else if (dest == 4) show(pageInsert);
+        else { show(pageChannels); syncChips(); refresh(); }
     }
 
     void show(View p) {
@@ -679,13 +705,26 @@ public class MainActivity extends Activity {
         pageChannels.setVisibility(p == pageChannels ? View.VISIBLE : View.GONE);
         insertScroll.setVisibility(p == pageInsert ? View.VISIBLE : View.GONE);
         pageLogs.setVisibility(p == pageLogs ? View.VISIBLE : View.GONE);
-        Button[] tabs = {tabPlayer, tabChannels, tabInsert, tabLogs};
-        View[] pages = {pagePlayer, pageChannels, pageInsert, pageLogs};
+        // microinteração sutil: fade curto da página que entra
+        View entering = p == pagePlayer ? pagePlayer : p == pageChannels ? pageChannels
+                : p == pageInsert ? insertScroll : pageLogs;
+        if (entering != null && !fullscreen) {
+            entering.setAlpha(0.35f);
+            entering.animate().alpha(1f).setDuration(160).start();
+        }
+        Button[] tabs = {tabPlayer, tabChannels, tabLive, tabMyList, tabInsert};
         for (int i = 0; i < tabs.length; i++) {
-            boolean sel = p == pages[i];
-            tabs[i].setBackground(rounded(sel ? ACCENT : SURFACE2, 14));
-            tabs[i].setTextColor(sel ? ON_ACCENT : TEXT);
+            if (tabs[i] == null) continue;
+            boolean sel = i == navDest && p != pageLogs;
+            // selecionado: texto branco + sublinhado vermelho (sem oval gigante)
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.TRANSPARENT);
+            if (sel) bg.setStroke(0, Color.TRANSPARENT);
+            tabs[i].setBackground(bg);
+            tabs[i].setTextColor(sel ? TEXT : MUTED);
             tabs[i].setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
+            tabs[i].setCompoundDrawablesWithIntrinsicBounds(0, 0, 0,
+                    sel ? R.drawable.ic_nav_dot : 0);
         }
     }
 
@@ -733,7 +772,46 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
             play(rc != null ? rc : new Ch(resumeName, "", resumeUrl));
         });
+        // v3.6 Home: continuar assistindo + atalhos reais de categoria
+        TextView homeTitle = tv("Continuar assistindo", 22, TEXT);
+        homeTitleView = homeTitle;
+        homeTitle.setTypeface(null, Typeface.BOLD);
+        homeTitle.setPadding(0, dp(6), 0, 0);
+        pagePlayer.addView(homeTitle);
+        TextView homeSub = tv("Teu último canal ou episódio, direto ao ponto.", 13, MUTED);
+        homeSubView = homeSub;
+        homeSub.setPadding(0, 0, 0, dp(2));
+        pagePlayer.addView(homeSub);
         pagePlayer.addView(resumeBtn, lpM(-1, -2, 6));
+        HorizontalScrollView homeScroll = new HorizontalScrollView(this);
+        homeScrollView = homeScroll;
+        homeScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout homeRow = new LinearLayout(this);
+        String[][] shortcuts = {{"Ao vivo", "2"}, {"Filmes", "5"}, {"Séries", "6"},
+                {"On Demand", "7"}, {"Minha Lista", "3"}, {"Biblioteca", "1"}};
+        for (String[] sc : shortcuts) {
+            Button b = btn(sc[0], false);
+            b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
+            b.setEllipsize(null);
+            final int code = Integer.parseInt(sc[1]);
+            b.setOnClickListener(v -> {
+                if (code <= 3) { goNav(code); return; }
+                navDest = 1; favOnly = false; seriesKey = null; seriesName = null;
+                selType = code == 5 ? 1 : code == 6 ? 2 : 3;
+                show(pageChannels); syncChips(); refresh();
+            });
+            LinearLayout.LayoutParams bp = lp(-2, dp(40));
+            bp.rightMargin = dp(8);
+            homeRow.addView(b, bp);
+        }
+        homeScroll.addView(homeRow);
+        pagePlayer.addView(homeScroll, lpM(-1, dp(44), 6));
+        // v3.6: recalcula a superfície a CADA mudança de tamanho do
+        // container (rotação/tela cheia/PiP) — antes só postDelayed e a
+        // superfície ficava com o tamanho do retrato em paisagem.
+        videoFrame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
+            if (r - l != orr - ol || b - t != ob - ot) adjustVideoSize();
+        });
 
         videoFrame = new FrameLayout(this);
         videoFrame.setBackground(rounded(Color.BLACK, 16));
@@ -1047,8 +1125,10 @@ public class MainActivity extends Activity {
     void cycleAspect() {
         aspectMode = (aspectMode + 1) % 3;
         prefs.edit().putInt("aspectMode", aspectMode).apply();
-        toast("Imagem: " + aspectLabel()
-                + (aspectMode == 0 ? " (nada cortado)" : aspectMode == 1 ? " (corta as bordas)" : " (deforma)"));
+        // pílula única do player (toast empilhava no print do Gus)
+        showStatus("Imagem: " + aspectLabel()
+                + (aspectMode == 0 ? " (nada cortado)" : aspectMode == 1 ? " (corta as bordas)" : " (deforma)"),
+                TEXT, true);
         log("Player: proporção=" + aspectLabel());
         adjustVideoSize();
     }
@@ -1279,33 +1359,45 @@ public class MainActivity extends Activity {
         return subs;
     }
 
+    /** Matemática da superfície (testável): Ajustar=fita inteira,
+     *  Preencher=cover, Esticar=container inteiro. */
+    static int[] videoSurfaceSize(int fw, int fh, int vw, int vh, int mode) {
+        if (fw <= 0 || fh <= 0 || vw <= 0 || vh <= 0) return new int[]{fw, fh};
+        if (mode == 2) return new int[]{fw, fh};
+        float scale = mode == 1
+                ? Math.max((float) fw / vw, (float) fh / vh)
+                : Math.min((float) fw / vw, (float) fh / vh);
+        return new int[]{Math.max(1, Math.round(vw * scale)),
+                         Math.max(1, Math.round(vh * scale))};
+    }
+
     void adjustVideoSize() {
-        if (videoW <= 0 || videoH <= 0 || videoFrame == null) return;
-        videoFrame.post(() -> {
-            int fw = videoFrame.getWidth(), fh = videoFrame.getHeight();
-            if (fw <= 0 || fh <= 0) return;
-            float ratio = (float) videoW / videoH;
-            int w, h;
-            // v3.5: padrão Ajustar — vídeo inteiro dentro da tela, NADA
-            // cortado (o cover da v3.4 cortava e o Gus reclamou de novo).
-            // Preencher = cover (corta bordas); Esticar = deforma.
-            if (aspectMode == 2) {
-                w = fw; h = fh;
-            } else if (aspectMode == 1) {
-                float scale = Math.max((float) fw / videoW, (float) fh / videoH);
-                w = Math.round(videoW * scale); h = Math.round(videoH * scale);
-            } else {
-                w = fw; h = Math.round(fw / ratio);
-                if (h > fh) { h = fh; w = Math.round(fh * ratio); }
+        if (videoFrame == null) return;
+        if (videoFrame.getWidth() <= 0 || videoFrame.getHeight() <= 0) {
+            videoFrame.post(this::adjustVideoSize);
+            return;
+        }
+        int fw = videoFrame.getWidth(), fh = videoFrame.getHeight();
+        int vw = videoW > 0 ? videoW : 16, vh = videoH > 0 ? videoH : 9;
+        int[] sz = videoSurfaceSize(fw, fh, vw, vh, aspectMode);
+        if (videoSurface != null) {
+            FrameLayout.LayoutParams cur =
+                    (FrameLayout.LayoutParams) videoSurface.getLayoutParams();
+            if (cur == null || cur.width != sz[0] || cur.height != sz[1]) {
+                videoSurface.setLayoutParams(
+                        new FrameLayout.LayoutParams(sz[0], sz[1], Gravity.CENTER));
             }
-            if (videoSurface != null) {
-                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
-                videoSurface.setLayoutParams(lp);
-            }
-            if (subtitleView != null) subtitleView.bringToFront();
-            if (caption != null) caption.bringToFront();
-            if (overlayControls != null && !inPip) overlayControls.bringToFront();
-        });
+        }
+        String sig = fw + "x" + fh + " video=" + vw + "x" + vh
+                + " surface=" + sz[0] + "x" + sz[1] + " modo=" + aspectLabel()
+                + " fullscreen=" + fullscreen;
+        if (!sig.equals(lastSurfaceLog)) {
+            lastSurfaceLog = sig;
+            log("Player: tamanho container=" + sig);
+        }
+        if (subtitleView != null) subtitleView.bringToFront();
+        if (caption != null) caption.bringToFront();
+        if (overlayControls != null && !inPip) overlayControls.bringToFront();
     }
 
     /** v3.3: ao vivo caiu (ENDED/erro) — reconecta sozinho com espera
@@ -1341,6 +1433,26 @@ public class MainActivity extends Activity {
         retryTask = () -> {
             reconnectPending = false;
             if (currentCh != alvo) return;
+            // v3.6: servidor fecha .ts após ~10-25s (diag: banda alta,
+            // buffer 0). Muitos painéis Xtream servem o MESMO canal em
+            // HLS trocando a extensão — tenta .m3u8 uma vez antes de
+            // descer qualidade/trocar de fonte.
+            String pathOnly = alvo.url == null ? "" : alvo.url.split("\\?")[0]
+                    .toLowerCase(Locale.ROOT);
+            if (liveReconnects >= 2 && !hlsSwapTried && pathOnly.endsWith(".ts")) {
+                hlsSwapTried = true;
+                String hlsUrl = alvo.url.replaceFirst("(?i)\\.ts(?=\\?|$)", ".m3u8");
+                Ch hls = new Ch(alvo.name + " (HLS)", alvo.group, hlsUrl);
+                hls.type = alvo.type; hls.baseKey = alvo.baseKey;
+                hls.variants = alvo.variants; hls.fav = alvo.fav;
+                hls.lang = alvo.lang; hls.country = alvo.country; hls.logo = alvo.logo;
+                currentCh = hls;
+                if (playerTitle != null) playerTitle.setText(hls.name);
+                log("Player: tentando saída HLS do mesmo canal (.ts -> .m3u8): "
+                        + maskUrl(hlsUrl));
+                startPlayback();
+                return;
+            }
             if (trocaFonte) {
                 // variantsOf já ordena: com sinal > HLS (.m3u8) > resto.
                 // Troca pra melhor fonte diferente da atual, não pra próxima
@@ -1410,9 +1522,14 @@ public class MainActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        adjustVideoSize();
+        // layout ainda não refeito aqui: o listener de layout corrige,
+        // e estes posts são cinto de segurança pós-rotação.
+        if (videoFrame != null) videoFrame.requestLayout();
+        handler.postDelayed(this::adjustVideoSize, 120);
+        handler.postDelayed(this::adjustVideoSize, 400);
         adjustIconRow();
         applyOverlayScale();
+        refresh(); // colunas da grade conforme nova largura (tablet/rotação)
     }
 
     /** v3.4: em paisagem/tela cheia o overlay encolhe — no print do Gus
@@ -1469,6 +1586,9 @@ public class MainActivity extends Activity {
         if (headerBar != null) headerBar.setVisibility(vis);
         if (tabsBar != null) tabsBar.setVisibility(vis);
         if (resumeBtn != null && isInPip) resumeBtn.setVisibility(View.GONE);
+        if (homeTitleView != null) homeTitleView.setVisibility(vis);
+        if (homeSubView != null) homeSubView.setVisibility(vis);
+        if (homeScrollView != null) homeScrollView.setVisibility(vis);
         if (overlayControls != null)
             overlayControls.setVisibility(isInPip ? View.GONE : View.VISIBLE);
         if (caption != null && isInPip) caption.setVisibility(View.GONE);
@@ -1556,13 +1676,31 @@ public class MainActivity extends Activity {
         if (headerBar != null) headerBar.setVisibility(vis);
         if (tabsBar != null) tabsBar.setVisibility(vis);
         if (resumeBtn != null && fullscreen) resumeBtn.setVisibility(View.GONE);
+        if (homeTitleView != null) homeTitleView.setVisibility(vis);
+        if (homeSubView != null) homeSubView.setVisibility(vis);
+        if (homeScrollView != null) homeScrollView.setVisibility(vis);
         setRequestedOrientation(fullscreen
                 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        View decor = getWindow().getDecorView();
+        // v3.6: tela cheia DE VERDADE — janela ocupa o display inteiro
+        // (sem inset de status/nav/cutout comendo altura), container do
+        // vídeo = display, sem margem/canto arredondado.
+        android.view.Window win = getWindow();
+        if (Build.VERSION.SDK_INT >= 30) {
+            win.setDecorFitsSystemWindows(!fullscreen);
+            WindowManager.LayoutParams lp = win.getAttributes();
+            lp.layoutInDisplayCutoutMode = fullscreen
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+            win.setAttributes(lp);
+        }
+        View decor = win.getDecorView();
         decor.setSystemUiVisibility(fullscreen
                 ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                  | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                  | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                  | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                  | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                  | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 : View.SYSTEM_UI_FLAG_VISIBLE);
         if (fsBtn != null) {
             fsBtn.setImageResource(fullscreen ? R.drawable.ic_fullscreen_exit
@@ -1571,11 +1709,25 @@ public class MainActivity extends Activity {
         }
         pokeControls();
         root.setBackgroundColor(fullscreen ? Color.BLACK : BG);
-        if (videoFrame != null) videoFrame.setBackgroundColor(Color.BLACK);
-        applyOverlayScale();
         root.setPadding(fullscreen ? 0 : dp(10), fullscreen ? 0 : dp(6),
                 fullscreen ? 0 : dp(10), fullscreen ? 0 : dp(4));
-        handler.postDelayed(this::adjustVideoSize, 250);
+        if (content != null) content.setPadding(0, 0, 0, 0);
+        if (pagePlayer != null) pagePlayer.setPadding(0, 0, 0, 0);
+        if (videoFrame != null) {
+            videoFrame.setBackgroundColor(Color.BLACK);
+            videoFrame.setClipToOutline(!fullscreen);
+            LinearLayout.LayoutParams flp =
+                    (LinearLayout.LayoutParams) videoFrame.getLayoutParams();
+            if (flp != null) {
+                flp.topMargin = fullscreen ? 0 : dp(6);
+                flp.width = -1; flp.height = 0; flp.weight = 1;
+                videoFrame.setLayoutParams(flp);
+            }
+            videoFrame.requestLayout();
+        }
+        applyOverlayScale();
+        handler.postDelayed(this::adjustVideoSize, 150);
+        handler.postDelayed(this::adjustVideoSize, 450);
         handler.postDelayed(this::adjustIconRow, 260);
         log("Player: tela cheia " + (fullscreen ? "ligada" : "desligada"));
     }
@@ -1815,7 +1967,7 @@ public class MainActivity extends Activity {
         String[] opts = {
             "Tamanho: A− (atual " + Math.round(capSize) + ")",
             "Tamanho: A+",
-            "Cor: branca", "Cor: amarela", "Cor: verde-lima",
+            "Cor: branca", "Cor: amarela", "Cor: vermelha",
             "Fundo: forte", "Fundo: leve", "Fundo: sem fundo",
             "Posição: embaixo", "Posição: em cima"
         };
@@ -2251,14 +2403,20 @@ public class MainActivity extends Activity {
         emptyText.setGravity(Gravity.CENTER);
         emptyBox.addView(emptyText);
         emptyBtn = btn("Adicionar minha lista M3U", true);
-        emptyBtn.setOnClickListener(v -> show(pageInsert));
+        emptyBtn.setOnClickListener(v -> goNav(4));
         emptyBox.addView(emptyBtn, lpM(-1, -2, 14));
         pageChannels.addView(emptyBox);
 
-        list = new ListView(this);
-        list.setDivider(null);
-        list.setDividerHeight(dp(8));
+        // v3.6: grade responsiva — pôsteres (filme/série/on demand) em
+        // colunas conforme a largura (celular/tablet); ao vivo e
+        // biblioteca geral em diretório de 1 coluna. Colunas em refresh().
+        list = new GridView(this);
+        list.setNumColumns(1);
+        list.setHorizontalSpacing(dp(10));
+        list.setVerticalSpacing(dp(10));
+        list.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         list.setFastScrollEnabled(true);
+        list.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         pageChannels.addView(list, lpW(-1, 0, 1));
         list.setOnItemClickListener((p, v, pos, id) -> {
             Ch c = pageItem(pos);
@@ -2393,7 +2551,7 @@ public class MainActivity extends Activity {
 
     void chipStyle(Button b, boolean sel) {
         if (b == null) return;
-        b.setBackground(rounded(sel ? ACCENT : SURFACE2, 14));
+        b.setBackground(rounded(sel ? ACCENT : SURFACE2, 6));
         b.setTextColor(sel ? ON_ACCENT : TEXT);
         b.setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
     }
@@ -2827,7 +2985,7 @@ public class MainActivity extends Activity {
         if (!nameFilterOn) return true;
         NameFilter f = currentNameFilter();
         if (f == null || f.wanted.isEmpty()) {
-            show(pageInsert);
+            goNav(4);
             setInsertStatus("Filtro de nomes ligado, mas a lista de nomes está vazia \n"
                     + "Cola os nomes (um por linha), escolhe um .txt ou volta pra Grade Brasil.", WARN);
             return false;
@@ -2846,7 +3004,7 @@ public class MainActivity extends Activity {
             replaceMode = false;
             if (replaceBtn != null) {
                 replaceBtn.setText("Modo: somar à lista atual (toca pra substituir)");
-                replaceBtn.setBackground(rounded(SURFACE2, 14));
+                replaceBtn.setBackground(rounded(SURFACE2, 6));
             }
         }
         return s;
@@ -3192,11 +3350,15 @@ public class MainActivity extends Activity {
         insertScroll.addView(pageInsert);
         content.addView(insertScroll, lpW(-1, 0, 1));
 
-        TextView h = tv("Adicionar tua lista", 22, TEXT);
+        TextView h = tv("Configurações", 26, TEXT);
         h.setTypeface(null, Typeface.BOLD);
         pageInsert.addView(h);
-        pageInsert.addView(tv("Cola o link da lista M3U que teu provedor te deu. "
-                + "Ela fica salva só neste celular.", 16, MUTED));
+        pageInsert.addView(tv("Playlist, importação, atualizações e logs — tudo aqui. "
+                + "Tua lista fica salva só neste celular.", 15, MUTED));
+        TextView playlistH = tv("Playlist", 19, TEXT);
+        playlistH.setTypeface(null, Typeface.BOLD);
+        pageInsert.addView(playlistH, lpM(-1, -2, 14));
+        pageInsert.addView(tv("Cola o link da lista M3U que teu provedor te deu.", 15, MUTED));
 
         urlIn = et("https://…/lista.m3u  (ou link Xtream get.php)");
         urlIn.setSingleLine(false);
@@ -3222,7 +3384,7 @@ public class MainActivity extends Activity {
         pageInsert.addView(cancelImportBtn, lpM(-1, -2, 8));
 
         insertStatus = tv("", 17, MUTED);
-        insertStatus.setBackground(rounded(SURFACE, 14));
+        insertStatus.setBackground(rounded(SURFACE, 6));
         insertStatus.setPadding(dp(16), dp(14), dp(16), dp(14));
         insertStatus.setVisibility(View.GONE);
         pageInsert.addView(insertStatus, lpM(-1, -2, 10));
@@ -3305,7 +3467,7 @@ public class MainActivity extends Activity {
             replaceBtn.setText(replaceMode
                     ? "Modo: SUBSTITUIR lista atual na próxima importação"
                     : "Modo: somar à lista atual (toca pra substituir)");
-            replaceBtn.setBackground(rounded(replaceMode ? Color.rgb(153, 27, 27) : SURFACE2, 14));
+            replaceBtn.setBackground(rounded(replaceMode ? ACCENT : SURFACE2, 6));
             log("Importar: modo " + (replaceMode ? "SUBSTITUIR" : "somar/acumular"));
         });
         pageInsert.addView(replaceBtn, lpM(-1, -2, 14));
@@ -3333,8 +3495,15 @@ public class MainActivity extends Activity {
         updateStatus = tv("Versão instalada: " + VERSION, 15, MUTED);
         pageInsert.addView(updateStatus);
 
-        pageInsert.addView(tv("Sem nenhuma lista embutida. Se algo der errado, a aba Logs "
-                + "mostra o que aconteceu (com senha escondida) pra você me mandar.", 15, MUTED));
+        TextView sysH = tv("Sistema", 19, TEXT);
+        sysH.setTypeface(null, Typeface.BOLD);
+        pageInsert.addView(sysH, lpM(-1, -2, 18));
+        Button logsBtn = btn("Logs do app", false);
+        logsBtn.setOnClickListener(v -> { show(pageLogs);
+            logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN)); });
+        pageInsert.addView(logsBtn, lpM(-1, -2, 8));
+        pageInsert.addView(tv("Sem nenhuma lista embutida. Se algo der errado, os Logs "
+                + "mostram o que aconteceu (com senha escondida) pra você me mandar.", 15, MUTED));
     }
 
 
@@ -3345,7 +3514,7 @@ public class MainActivity extends Activity {
         nameSourceBtn.setText(useCustomNames
                 ? "Fonte dos nomes: minha lista (" + customCount + " nomes) — toca pra Grade Brasil"
                 : "Fonte dos nomes: Grade Brasil (189 canais) — toca pra minha lista");
-        nameSourceBtn.setBackground(rounded(nameFilterOn ? ACCENT : SURFACE2, 14));
+        nameSourceBtn.setBackground(rounded(nameFilterOn ? ACCENT : SURFACE2, 6));
         nameSourceBtn.setTextColor(nameFilterOn ? ON_ACCENT : TEXT);
         if (customNamesIn != null)
             customNamesIn.setVisibility(useCustomNames ? View.VISIBLE : View.GONE);
@@ -3477,7 +3646,10 @@ public class MainActivity extends Activity {
         pageLogs.setOrientation(LinearLayout.VERTICAL);
         content.addView(pageLogs, lpW(-1, 0, 1));
 
-        TextView h = tv("Logs", 22, TEXT);
+        Button backSettings = btn("← Configurações", false);
+        backSettings.setOnClickListener(v -> goNav(4));
+        pageLogs.addView(backSettings, lp(-2, dp(44)));
+        TextView h = tv("Logs", 26, TEXT);
         h.setTypeface(null, Typeface.BOLD);
         pageLogs.addView(h);
         pageLogs.addView(tv("Registro do que o app tentou fazer. Senhas dos links são escondidas. "
@@ -3510,7 +3682,7 @@ public class MainActivity extends Activity {
         pageLogs.addView(row, lpM(-1, -2, 8));
 
         logScroll = new ScrollView(this);
-        logScroll.setBackground(rounded(SURFACE, 14));
+        logScroll.setBackground(rounded(SURFACE, 6));
         logView = tv(logBuf.toString(), 13, Color.rgb(220, 214, 245));
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -3969,7 +4141,7 @@ public class MainActivity extends Activity {
                 + " já existiam, total=" + totalChannels);
         logFilterCounts("importação");
         toast(session.novos + " novos • total " + totalChannels + " canais ");
-        show(pageChannels);
+        goNav(1);
     }
 
     /** Migração única: playlist.m3u/prefs + favoritos + health.tsv -> SQLite. */
@@ -4051,7 +4223,7 @@ public class MainActivity extends Activity {
                     setBusy(false, null);
                     groupBarSignature = ""; invalidateCounts();
                     refresh();
-                    if (totalChannels > 0) show(pageChannels);
+                    if (totalChannels > 0) goNav(0);
                 });
             } catch (Exception e) {
                 session.finish();
@@ -4087,7 +4259,14 @@ public class MainActivity extends Activity {
         pageCache.clear();
         // v3.2: rótulo = filtro atual; contagem = itens agrupados do filtro
         // (variantes/episódios contam 1), nunca o total bruto da lista
+        // grade de pôsteres só no on demand; episódios ficam em lista
+        boolean posterGrid = seriesKey == null && (selType == 1 || selType == 2 || selType == 3);
+        int widthDp = (int) (getResources().getDisplayMetrics().widthPixels
+                / getResources().getDisplayMetrics().density);
+        int cols = posterGrid ? Math.max(2, Math.min(6, widthDp / 130)) : 1;
+        if (list.getNumColumns() != cols) list.setNumColumns(cols);
         String headLabel = seriesKey != null ? seriesName
+                : favOnly && navDest == 3 ? "Minha Lista"
                 : selType == 0 ? "Ao vivo" : selType == 3 ? "On Demand"
                 : selType == 1 ? "Filmes" : selType == 2 ? "Séries" : "Biblioteca";
         channelsHeader.setText(headLabel);
@@ -4144,19 +4323,68 @@ public class MainActivity extends Activity {
                     if (c == null) c = new Ch("…", "", "");
                     LinearLayout row;
                     Object[] h;
-                    if (v instanceof LinearLayout && v.getTag() instanceof Object[]) {
+                    boolean poster = seriesKey == null
+                            && (selType == 1 || selType == 2 || selType == 3);
+                    if (v instanceof LinearLayout && v.getTag() instanceof Object[]
+                            && ((Object[]) v.getTag()).length > 7
+                            && ((Boolean) ((Object[]) v.getTag())[7]) == poster) {
                         row = (LinearLayout) v;
                         h = (Object[]) v.getTag();
+                    } else if (poster) {
+                        // pôster 2:3-ish: arte (tvg-logo) ou letra, título, meta
+                        row = new LinearLayout(MainActivity.this);
+                        row.setOrientation(LinearLayout.VERTICAL);
+                        row.setBackground(rounded(SURFACE, 8));
+                        row.setPadding(dp(8), dp(8), dp(8), dp(10));
+                        FrameLayout logoBox = new FrameLayout(MainActivity.this);
+                        logoBox.setBackground(rounded(SURFACE2, 6));
+                        TextView letter = tv("?", 40, ACCENT);
+                        letter.setTypeface(null, Typeface.BOLD);
+                        letter.setGravity(Gravity.CENTER);
+                        logoBox.addView(letter, new FrameLayout.LayoutParams(-1, -1));
+                        ImageView img = new ImageView(MainActivity.this);
+                        img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                        logoBox.addView(img, new FrameLayout.LayoutParams(-1, -1));
+                        TextView star = tv("", 24, MUTED);
+                        star.setGravity(Gravity.CENTER);
+                        star.setPadding(dp(6), dp(2), dp(6), dp(2));
+                        star.setContentDescription("Favoritar / Minha Lista");
+                        FrameLayout.LayoutParams starLp = new FrameLayout.LayoutParams(
+                                -2, -2, Gravity.TOP | Gravity.END);
+                        logoBox.addView(star, starLp);
+                        CheckBox check = new CheckBox(MainActivity.this);
+                        check.setClickable(false);
+                        check.setFocusable(false);
+                        check.setVisibility(View.GONE);
+                        logoBox.addView(check, new FrameLayout.LayoutParams(
+                                -2, -2, Gravity.TOP | Gravity.START));
+                        row.addView(logoBox, lp(-1, dp(170)));
+                        TextView n = tv("", 15, TEXT);
+                        n.setTypeface(null, Typeface.BOLD);
+                        n.setPadding(0, dp(8), 0, 0);
+                        n.setMaxLines(2);
+                        n.setEllipsize(TextUtils.TruncateAt.END);
+                        TextView g = tv("", 12, MUTED);
+                        g.setPadding(0, dp(2), 0, 0);
+                        g.setSingleLine(true);
+                        g.setEllipsize(TextUtils.TruncateAt.END);
+                        TextView badge = tv("", 12, MUTED);
+                        badge.setPadding(0, dp(2), 0, 0);
+                        badge.setMaxLines(2);
+                        badge.setEllipsize(TextUtils.TruncateAt.END);
+                        row.addView(n); row.addView(g); row.addView(badge);
+                        h = new Object[]{n, g, badge, star, img, letter, check, true};
+                        row.setTag(h);
                     } else {
                         row = new LinearLayout(MainActivity.this);
                         row.setOrientation(LinearLayout.HORIZONTAL);
                         row.setGravity(Gravity.CENTER_VERTICAL);
-                        row.setBackground(rounded(SURFACE, 16));
+                        row.setBackground(rounded(SURFACE, 8));
                         row.setPadding(dp(12), dp(10), dp(12), dp(10));
                         row.setMinimumHeight(dp(68));
                         // Logo (tvg-logo) com letra de reserva
                         FrameLayout logoBox = new FrameLayout(MainActivity.this);
-                        logoBox.setBackground(rounded(SURFACE2, 14));
+                        logoBox.setBackground(rounded(SURFACE2, 6));
                         TextView letter = tv("?", 24, ACCENT_SOFT);
                         letter.setTypeface(null, Typeface.BOLD);
                         letter.setGravity(Gravity.CENTER);
@@ -4195,7 +4423,7 @@ public class MainActivity extends Activity {
                         star.setPadding(dp(10), dp(8), dp(4), dp(8));
                         star.setContentDescription("Favoritar");
                         row.addView(star);
-                        h = new Object[]{n, g, badge, star, img, letter, check};
+                        h = new Object[]{n, g, badge, star, img, letter, check, false};
                         row.setTag(h);
                     }
                     TextView n = (TextView) h[0], g = (TextView) h[1], badge = (TextView) h[2];
@@ -4205,7 +4433,7 @@ public class MainActivity extends Activity {
                     CheckBox check = (CheckBox) h[6];
                     check.setVisibility(selectMode ? View.VISIBLE : View.GONE);
                     check.setChecked(isSelected(c.url));
-                    row.setBackground(rounded(selectMode && isSelected(c.url) ? SURFACE2 : SURFACE, 16));
+                    row.setBackground(rounded(selectMode && isSelected(c.url) ? SURFACE2 : SURFACE, 8));
                     n.setText(displayName(c));
                     String meta = c.group;
                     if (!c.lang.isEmpty()) meta += "  •  " + c.lang;
@@ -4232,7 +4460,7 @@ public class MainActivity extends Activity {
                         badgeTxt += " • " + c.variants + " fontes/qualidades";
                     badge.setText(badgeTxt);
                     badge.setTextColor(badgeColor);
-                    star.setText(c.fav ? "" : "");
+                    star.setText(c.fav ? "\u2605" : "\u2606");
                     star.setTextColor(c.fav ? ACCENT : MUTED);
                     final Ch fc = c;
                     star.setOnClickListener(x -> {
@@ -4345,6 +4573,7 @@ public class MainActivity extends Activity {
     void play(Ch c) { play(c, -1); }
 
     void play(Ch c, int pos) {
+        navDest = 0;
         show(pagePlayer);
         classifyInto(c);
         if (c.type == TYPE_LIVE && c.variants > 1) {
@@ -4375,6 +4604,7 @@ public class MainActivity extends Activity {
         currentPos = pos;
         retryCount = 0;
         liveReconnects = 0;
+        hlsSwapTried = false;
         reconnectPending = false;
         if (retryTask != null) handler.removeCallbacks(retryTask);
         nowPlaying.setText("▶ " + c.name);

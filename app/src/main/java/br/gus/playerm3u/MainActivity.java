@@ -87,9 +87,25 @@ public class MainActivity extends Activity{
  void toast(String t){Toast.makeText(this,t,Toast.LENGTH_LONG).show();}
  @Override protected void onActivityResult(int rq,int rc,Intent d){super.onActivityResult(rq,rc,d);if(rq==reqFile&&rc==RESULT_OK&&d!=null){try{BufferedReader r=new BufferedReader(new InputStreamReader(getContentResolver().openInputStream(d.getData()),"UTF-8"));StringBuilder s=new StringBuilder();String l;while((l=r.readLine())!=null)s.append(l).append("\n");parse(s.toString());save();}catch(Exception e){toast("Não consegui abrir o arquivo");}}}
 
- void checkUpdates(){new Thread(()->{try{HttpURLConnection c=(HttpURLConnection)new URL("https://api.github.com/repos/megusand/lumetv/releases/latest").openConnection();c.setRequestProperty("Accept","application/vnd.github+json");c.setRequestProperty("User-Agent","LumeTV");
+ void checkUpdates(){new Thread(()->{try{HttpURLConnection c=(HttpURLConnection)new URL("https://raw.githubusercontent.com/megusand/lumetv/main/versao.json").openConnection();c.setConnectTimeout(10000);c.setReadTimeout(10000);c.setRequestProperty("User-Agent","LumeTV");
   BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),"UTF-8"));StringBuilder sb=new StringBuilder();String l;while((l=r.readLine())!=null)sb.append(l);
-  String json=sb.toString();Matcher tm=Pattern.compile("\"tag_name\"\\s*:\\s*\"v?([0-9.]+)\"").matcher(json);Matcher um=Pattern.compile("\"browser_download_url\"\\s*:\\s*\"([^\"]+\\.apk)\"").matcher(json);
-  if(tm.find()&&um.find()){String tag=tm.group(1),url=um.group(1);String cur="1.1";if(!tag.equals(cur))runOnUiThread(()->new AlertDialog.Builder(this).setTitle("Nova versão do LumeTV ✨").setMessage("Saiu a versão "+tag+" (a tua é "+cur+"). Baixar e atualizar?").setPositiveButton("Baixar", (d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)))).setNegativeButton("Depois",null).show());}
+  String json=sb.toString();
+  Matcher vm=Pattern.compile("\"versionName\"\\s*:\\s*\"([0-9.]+)\"").matcher(json);
+  Matcher cm=Pattern.compile("\"versionCode\"\\s*:\\s*([0-9]+)").matcher(json);
+  Matcher um=Pattern.compile("\"apkB64Url\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
+  Matcher nm=Pattern.compile("\"notes\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
+  if(vm.find()&&cm.find()&&um.find()){String remote=vm.group(1),url=um.group(1);int remoteCode=Integer.parseInt(cm.group(1));String notes=nm.find()?nm.group(1):"";
+   if(remoteCode>3)runOnUiThread(()->new AlertDialog.Builder(this).setTitle("Atualização disponível ✨").setMessage("Versão "+remote+" do LumeTV (a tua é 1.2)."+(notes.isEmpty()?"":"\n\n"+notes)+"\n\nBaixar e instalar agora?").setPositiveButton("Baixar e instalar",(d,w)->downloadAndInstall(url)).setNegativeButton("Depois",null).show());}
  }catch(Exception e){}}).start();}
+ void downloadAndInstall(String url){
+  if(android.os.Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()){
+   new AlertDialog.Builder(this).setTitle("Permitir instalação").setMessage("Para atualizar, o Android pede permissão para este app instalar atualizações. Toque em Permitir na próxima tela e depois abra o app de novo.").setPositiveButton("Abrir permissão",(d,w)->startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())))).setNegativeButton("Cancelar",null).show();return;}
+  toast("Baixando atualização…");
+  new Thread(()->{try{HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();c.setConnectTimeout(15000);c.setReadTimeout(60000);
+   BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),"UTF-8"));StringBuilder sb=new StringBuilder();String l;while((l=r.readLine())!=null)sb.append(l);
+   byte[] apk=android.util.Base64.decode(sb.toString().replaceAll("\\s+",""),android.util.Base64.DEFAULT);
+   File dir=new File(getCacheDir(),"updates");if(!dir.exists())dir.mkdirs();File f=new File(dir,"lumetv-atualizacao.apk");
+   try(FileOutputStream out=new FileOutputStream(f)){out.write(apk);}
+   runOnUiThread(()->{Intent i=new Intent(Intent.ACTION_VIEW);i.setDataAndType(Uri.parse("content://"+getPackageName()+".files/atualizacao.apk"),"application/vnd.android.package-archive");i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK);startActivity(i);});
+  }catch(Exception e){runOnUiThread(()->toast("Não consegui baixar a atualização. Confira a internet e tente de novo."));}}).start();}
 }

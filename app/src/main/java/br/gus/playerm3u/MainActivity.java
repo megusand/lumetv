@@ -41,8 +41,8 @@ import androidx.media3.ui.SubtitleView;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.6";
-    static final int VERSION_CODE = 20;
+    static final String VERSION = "3.7";
+    static final int VERSION_CODE = 21;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -681,11 +681,13 @@ public class MainActivity extends Activity {
         applyCaptionStyle();
         handler.postDelayed(tickTask, 600);
         log("LumeTV v" + VERSION + " aberto (Android " + Build.VERSION.RELEASE + ")");
-        migrateLegacyAsync();
-        logFilterCounts("abertura");
-        if (totalChannels == 0) goNav(4); else goNav(0);
-        refresh();
-        checkUpdates(false);
+        // v3.7 abertura defensiva: nenhum passo secundário derruba o app
+        try { migrateLegacyAsync(); } catch (Exception e) { log("Abertura: migração falhou: " + e); }
+        try { logFilterCounts("abertura"); } catch (Exception e) { log("Abertura: contagens falharam: " + e); }
+        try { if (totalChannels == 0) goNav(4); else goNav(0); }
+        catch (Exception e) { log("Abertura: navegação inicial falhou: " + e); try { show(pageChannels); } catch (Exception ignored) {} }
+        try { refresh(); } catch (Exception e) { log("Abertura: refresh falhou: " + e); }
+        try { checkUpdates(false); } catch (Exception e) { log("Abertura: checagem de atualização falhou: " + e); }
     }
 
     /** v3.6: navegação nas 5 seções; cada destino configura o filtro
@@ -806,14 +808,15 @@ public class MainActivity extends Activity {
         }
         homeScroll.addView(homeRow);
         pagePlayer.addView(homeScroll, lpM(-1, dp(44), 6));
+        videoFrame = new FrameLayout(this);
         // v3.6: recalcula a superfície a CADA mudança de tamanho do
         // container (rotação/tela cheia/PiP) — antes só postDelayed e a
         // superfície ficava com o tamanho do retrato em paisagem.
+        // v3.7: listener DEPOIS de criar o videoFrame (na v3.6 ele era
+        // adicionado antes do new e o app crashava na abertura com NPE).
         videoFrame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             if (r - l != orr - ol || b - t != ob - ot) adjustVideoSize();
         });
-
-        videoFrame = new FrameLayout(this);
         videoFrame.setBackground(rounded(Color.BLACK, 16));
         videoFrame.setClipToOutline(true);
         // SurfaceView + SubtitleView por cima (PlayerView puxa AndroidX ausente)

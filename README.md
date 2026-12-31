@@ -60,3 +60,27 @@ vez para `libs/`, que fica fora do repositório).
 - "Limpar biblioteca mantendo só grade/nomes": confere a biblioteca,
   mostra quantos ficam/saem (favoritos incluídos no aviso) e só apaga
   após confirmação.
+
+## v3.0 (31/12/2026)
+- Ao vivo x On Demand: classificação automática por link/grupo/nome
+  (/series/, S01E01 = série; /movie/, .mp4/.mkv = filme; resto = ao vivo),
+  gravada no SQLite (migração em segundo plano da biblioteca antiga).
+  Chips Tudo / Ao vivo / On Demand / Filmes / Séries; séries agrupadas
+  por título -> episódios ordenados por temporada/episódio.
+- Canais ao vivo unificados: variantes HD/SD/servidores do mesmo canal
+  viram uma entrada ("N fontes/qualidades"); no player, botão Qualidade
+  lista as fontes e troca. Ao abrir, prefere fonte com sinal confirmado.
+- Player: tela cheia (paisagem, imersivo, botão de sair + voltar) e
+  PiP (botão e ao sair do app tocando).
+- On demand: barra de progresso com tempo atual/restante, −10s/+10s
+  (botões e toque duplo nos lados), pausar/continuar com posição salva
+  no banco (retoma de onde parou; badge "continuar em" na lista).
+- Legendas: menu completo — faixa embutida, busca no OpenSubtitles
+  (API atual exige chave gratuita de consumidor; campo pra colar a
+  chave, salva só no aparelho; busca PT-BR/PT/EN por título e
+  temporada/episódio), .srt/.vtt do celular, aparência (tamanho, cor,
+  fundo, posição) e ajuste de sincronia (+/− segundos), tudo persistido.
+- Transcrição automática: NÃO embutida (reconhecedor do Android ouve o
+  microfone, não o áudio interno; Whisper local é pesado demais).
+  Botão Transcrição explica e abre Acessibilidade/Legenda Instantânea
+  (Live Caption) do sistema, que é o caminho real pra canal ao vivo.

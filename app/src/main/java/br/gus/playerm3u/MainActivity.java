@@ -2,6 +2,8 @@ package br.gus.playerm3u;
 
 import android.app.*;
 import android.content.*;
+import android.database.*;
+import android.database.sqlite.*;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.media.*;
@@ -27,14 +29,14 @@ import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.SubtitleView;
 
 /**
- * LumeTV v1.8.2 — player M3U pessoal, foco em legenda.
+ * LumeTV v1.9 — player M3U pessoal, foco em legenda.
  * Redesign: navy profundo + lima, cards com logo, saúde do canal visível.
  * Sem lista embutida: os links são do usuário e ficam só no aparelho.
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "1.8.2";
-    static final int VERSION_CODE = 11;
+    static final String VERSION = "1.9";
+    static final int VERSION_CODE = 12;
 
     // Paleta v1.6: navy profundo + lima (inspiração: apps de TV polidos,
     // sem copiar marca/asset de ninguém). Lima só no que importa: ação,
@@ -55,6 +57,7 @@ public class MainActivity extends Activity {
         String name, group, url, lang = "", country = "", logo = "", searchKey = "";
         int health = 0; // 0=não testado, 1=com sinal, 2=sem sinal
         long healthTs = 0;
+        boolean fav = false;
         Ch(String n, String g, String u) { name = n; group = g; url = u; }
         void refreshKey() {
             searchKey = norm(name + " " + group + " " + lang + " " + country);
@@ -83,14 +86,26 @@ public class MainActivity extends Activity {
     }
 
     static class ParseResult {
-        List<Ch> channels = new ArrayList<>();
+        int parsed;
         int lines, extinf, urls, skipped, groups, duplicates, hlsVariants, hlsSegments;
         boolean hlsStream;
         long bytes;
         String firstContent = "";
     }
 
-    List<Ch> channels = new ArrayList<>(), shown = new ArrayList<>();
+    // v1.9: biblioteca no SQLite; memória só guarda a página visível.
+    SQLiteDatabase db;
+    long totalChannels = 0, shownTotal = 0;
+    static final int PAGE = 200;
+    final Map<Integer, List<Ch>> pageCache = new HashMap<>();
+    volatile boolean importCancelled = false;
+    Button cancelImportBtn;
+    boolean selectAllFiltered = false;
+    long selectAllTotal = 0;
+    String selGroup = "Todos", selQuery = "";
+    boolean selBr = false, selFav = false, selSignal = false;
+    Runnable searchTask;
+    int currentPos = -1;
     String group = "Todos";
     boolean favOnly = false;
     boolean brOnly = false;
@@ -102,7 +117,6 @@ public class MainActivity extends Activity {
     String groupBarSignature = "";
     BaseAdapter channelAdapter;
     SharedPreferences prefs;
-    Set<String> favs;
 
     LinearLayout root, content, pageChannels, pageInsert, pagePlayer, pageLogs;
     Button tabPlayer, tabChannels, tabInsert, tabLogs;
@@ -229,7 +243,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         prefs = getSharedPreferences("p", 0);
         installCrashHandler();
-        favs = new HashSet<>(prefs.getStringSet("favs", new HashSet<>()));
+        initDb();
         capSize = prefs.getFloat("capSize", 22);
         logBuf.append(prefs.getString("logs", ""));
         String prevCrash = prefs.getString("lastCrash", "");
@@ -301,10 +315,9 @@ public class MainActivity extends Activity {
         tabLogs.setOnClickListener(v -> { show(pageLogs); logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN)); });
 
         log("LumeTV v" + VERSION + " aberto (Android " + Build.VERSION.RELEASE + ")");
-        loadSaved();
-        loadHealth();
+        migrateLegacyAsync();
         logFilterCounts("abertura");
-        show(channels.isEmpty() ? pageInsert : pageChannels);
+        show(totalChannels == 0 ? pageInsert : pageChannels);
         refresh();
         checkUpdates(false);
     }
@@ -709,7 +722,11 @@ public class MainActivity extends Activity {
         search.setTextSize(15);
         pageChannels.addView(search, lpM(-1, dp(48), 4));
         search.addTextChangedListener(new TextWatcher() {
-            public void afterTextChanged(Editable e) { refresh(); }
+            public void afterTextChanged(Editable e) {
+                if (searchTask != null) handler.removeCallbacks(searchTask);
+                searchTask = () -> refresh();
+                handler.postDelayed(searchTask, 250);
+            }
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             public void onTextChanged(CharSequence s, int a, int b, int c) {}
         });
@@ -780,7 +797,11 @@ public class MainActivity extends Activity {
         selBar.addView(selCount, lpW(0, dp(42), 1));
         selAllBtn = btn("Todos da tela", false); selAllBtn.setTextSize(13);
         selAllBtn.setOnClickListener(v -> {
-            for (Ch c : shown) selectedUrls.add(c.url);
+            selectAllFiltered = true;
+            selectedUrls.clear();
+            selectAllTotal = shownTotal;
+            selGroup = group; selBr = brOnly; selFav = favOnly; selSignal = signalOnly;
+            selQuery = search == null ? "" : Ch.norm(search.getText().toString().trim());
             updateSelBar(); refresh();
         });
         selDeleteBtn = btn("🗑 Excluir", true); selDeleteBtn.setTextSize(13);
@@ -818,16 +839,18 @@ public class MainActivity extends Activity {
         list.setDividerHeight(dp(8));
         pageChannels.addView(list, lpW(-1, 0, 1));
         list.setOnItemClickListener((p, v, pos, id) -> {
-            Ch c = shown.get(pos);
+            Ch c = pageItem(pos);
+            if (c == null) return;
             if (selectMode) {
                 if (selectedUrls.contains(c.url)) selectedUrls.remove(c.url);
                 else selectedUrls.add(c.url);
                 updateSelBar();
                 if (channelAdapter != null) channelAdapter.notifyDataSetChanged();
-            } else play(c);
+            } else play(c, pos);
         });
         list.setOnItemLongClickListener((p, v, pos, id) -> {
-            Ch c = shown.get(pos);
+            Ch c = pageItem(pos);
+            if (c == null) return true;
             if (!selectMode) {
                 setSelectMode(true);
                 selectedUrls.add(c.url);
@@ -835,10 +858,9 @@ public class MainActivity extends Activity {
                 refresh();
                 return true;
             }
-            if (favs.contains(c.url)) favs.remove(c.url); else favs.add(c.url);
-            prefs.edit().putStringSet("favs", favs).apply();
-            toast(favs.contains(c.url) ? "⭐ Favoritado: " + c.name : "Removido dos favoritos");
-            log("Favorito " + (favs.contains(c.url) ? "adicionado" : "removido") + ": " + c.name);
+            toggleFav(c);
+            toast(c.fav ? "⭐ Favoritado: " + c.name : "Removido dos favoritos");
+            log("Favorito " + (c.fav ? "adicionado" : "removido") + ": " + c.name);
             refresh();
             return true;
         });
@@ -866,28 +888,214 @@ public class MainActivity extends Activity {
         b.setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
     }
 
-    void logFilterCounts(String when) {
-        int br = 0, ok = 0, bad = 0;
-        for (Ch c : channels) {
-            if (c.isBrazilPortuguese()) br++;
-            if (c.health == 1) ok++;
-            if (c.health == 2) bad++;
-        }
-        log("Filtro (" + when + "): total=" + channels.size() + " Brasil/Português=" + br
-                + " comSinal=" + ok + " semSinal=" + bad + " favoritos=" + favs.size());
+
+    // ---------- Banco de canais (SQLite, sem dependência extra) ----------
+    void initDb() {
+        db = openOrCreateDatabase("lumetv.db", MODE_PRIVATE, null);
+        try { db.execSQL("PRAGMA journal_mode=WAL"); } catch (Exception ignored) {}
+        try { db.execSQL("PRAGMA synchronous=NORMAL"); } catch (Exception ignored) {}
+        db.execSQL("CREATE TABLE IF NOT EXISTS channels("
+                + "url TEXT PRIMARY KEY, name TEXT, grp TEXT, lang TEXT, country TEXT,"
+                + "logo TEXT, search_key TEXT, is_br INTEGER)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS favorites(url TEXT PRIMARY KEY)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS health(url TEXT PRIMARY KEY, health INTEGER, ts INTEGER)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_ch_grp ON channels(grp)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_ch_br ON channels(is_br)");
+        totalChannels = dbCount("SELECT COUNT(*) FROM channels", null);
     }
 
-    // Teste de sinal em segundo plano: GET curto no link do canal.
-    // Não toca vídeo; só confere se o servidor responde com playlist/mídia.
+    long dbCount(String sql, String[] args) {
+        try (Cursor c = db.rawQuery(sql, args)) {
+            return c.moveToFirst() ? c.getLong(0) : 0;
+        } catch (Exception e) { log("Banco: erro em contagem: " + e); return 0; }
+    }
+
+    static class Where {
+        String sql = "1=1";
+        List<String> args = new ArrayList<>();
+        String[] arr() { return args.toArray(new String[0]); }
+    }
+
+    Where whereFor(String grp, boolean br, boolean fav, boolean signal, String q) {
+        Where w = new Where();
+        StringBuilder sb = new StringBuilder("1=1");
+        if (grp != null && !grp.equals("Todos")) { sb.append(" AND c.grp=?"); w.args.add(grp); }
+        if (br) sb.append(" AND c.is_br=1");
+        if (fav) sb.append(" AND EXISTS(SELECT 1 FROM favorites f WHERE f.url=c.url)");
+        if (signal) sb.append(" AND EXISTS(SELECT 1 FROM health h WHERE h.url=c.url AND h.health=1)");
+        if (q != null && !q.isEmpty()) {
+            sb.append(" AND c.search_key LIKE ? ESCAPE '\\'");
+            w.args.add("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%");
+        }
+        w.sql = sb.toString();
+        return w;
+    }
+
+    Where currentWhere() {
+        String q = search == null ? "" : Ch.norm(search.getText().toString().trim());
+        return whereFor(group, brOnly, favOnly, signalOnly, q);
+    }
+
+    List<Ch> queryChannels(Where w, int limit, int offset) {
+        List<Ch> out = new ArrayList<>();
+        String sql = "SELECT c.name,c.grp,c.url,c.lang,c.country,c.logo,"
+                + "COALESCE(h.health,0),COALESCE(h.ts,0),"
+                + "EXISTS(SELECT 1 FROM favorites f WHERE f.url=c.url) "
+                + "FROM channels c LEFT JOIN health h ON h.url=c.url WHERE " + w.sql
+                + " ORDER BY c.rowid LIMIT " + limit + " OFFSET " + offset;
+        try (Cursor cur = db.rawQuery(sql, w.arr())) {
+            while (cur.moveToNext()) {
+                Ch c = new Ch(cur.getString(0), cur.getString(1), cur.getString(2));
+                c.lang = cur.getString(3) == null ? "" : cur.getString(3);
+                c.country = cur.getString(4) == null ? "" : cur.getString(4);
+                c.logo = cur.getString(5) == null ? "" : cur.getString(5);
+                c.health = cur.getInt(6); c.healthTs = cur.getLong(7);
+                c.fav = cur.getInt(8) != 0;
+                out.add(c);
+            }
+        } catch (Exception e) { log("Banco: erro ao listar canais: " + e); }
+        return out;
+    }
+
+    Ch pageItem(int pos) {
+        if (pos < 0 || pos >= shownTotal) return null;
+        int page = pos / PAGE;
+        List<Ch> rows = pageCache.get(page);
+        if (rows == null) {
+            rows = queryChannels(currentWhere(), PAGE, page * PAGE);
+            if (pageCache.size() > 12) pageCache.clear();
+            pageCache.put(page, rows);
+        }
+        int i = pos - page * PAGE;
+        return i < rows.size() ? rows.get(i) : null;
+    }
+
+    boolean isSelected(String url) {
+        return selectAllFiltered ? !selectedUrls.contains(url) : selectedUrls.contains(url);
+    }
+
+    long selectedCount() {
+        return selectAllFiltered
+                ? Math.max(0, selectAllTotal - selectedUrls.size())
+                : selectedUrls.size();
+    }
+
+    void toggleFav(Ch c) {
+        c.fav = !c.fav;
+        if (c.fav) db.execSQL("INSERT OR IGNORE INTO favorites(url) VALUES(?)", new Object[]{c.url});
+        else db.delete("favorites", "url=?", new String[]{c.url});
+    }
+
+    static class ImportCancelled extends IOException {
+        ImportCancelled() { super("importação cancelada pelo usuário"); }
+    }
+
+    interface ChannelSink { boolean onChannel(Ch c) throws IOException; }
+
+    /** Importação em lotes transacionais: parcial fica salvo se parar no meio. */
+    class ImportSession implements ChannelSink {
+        final boolean replace;
+        boolean replaceStarted = false, inTx = false;
+        long novos = 0, existentes = 0, parsed = 0;
+        int batch = 0;
+        SQLiteStatement ins, upd;
+        ImportSession(boolean replace) {
+            this.replace = replace;
+            ins = db.compileStatement("INSERT OR IGNORE INTO channels"
+                    + "(url,name,grp,lang,country,logo,search_key,is_br) VALUES(?,?,?,?,?,?,?,?)");
+            upd = db.compileStatement("UPDATE channels SET "
+                    + "name=CASE WHEN ?<>'' AND ? NOT LIKE 'Canal %' THEN ? ELSE name END,"
+                    + "grp=CASE WHEN ?<>'' AND ?<>'Sem grupo' THEN ? ELSE grp END,"
+                    + "lang=CASE WHEN ?<>'' THEN ? ELSE lang END,"
+                    + "country=CASE WHEN ?<>'' THEN ? ELSE country END,"
+                    + "logo=CASE WHEN ?<>'' THEN ? ELSE logo END,"
+                    + "search_key=CASE WHEN length(?)>length(search_key) THEN ? ELSE search_key END, "
+                    + "is_br=MAX(is_br,?) WHERE url=?");
+        }
+        void ensureTx() {
+            if (!inTx) { db.beginTransaction(); inTx = true; }
+        }
+        void commitBatch() {
+            if (inTx) { db.setTransactionSuccessful(); db.endTransaction(); inTx = false; batch = 0; }
+        }
+        public boolean onChannel(Ch c) throws IOException {
+            if (importCancelled) throw new ImportCancelled();
+            ensureTx();
+            if (replace && !replaceStarted) {
+                db.delete("channels", null, null);
+                replaceStarted = true;
+                log("Importar: modo SUBSTITUIR — lista anterior descartada por escolha do usuário");
+            }
+            c.refreshKey();
+            ins.clearBindings();
+            ins.bindString(1, c.url.trim());
+            ins.bindString(2, c.name == null ? "Canal" : c.name);
+            ins.bindString(3, c.group == null ? "Sem grupo" : c.group);
+            ins.bindString(4, c.lang == null ? "" : c.lang);
+            ins.bindString(5, c.country == null ? "" : c.country);
+            ins.bindString(6, c.logo == null ? "" : c.logo);
+            ins.bindString(7, c.searchKey);
+            ins.bindLong(8, c.isBrazilPortuguese() ? 1 : 0);
+            long row = ins.executeInsert();
+            parsed++;
+            boolean isNew = row != -1;
+            if (isNew) novos++;
+            else {
+                existentes++;
+                String n = c.name == null ? "" : c.name, g = c.group == null ? "" : c.group;
+                String la = c.lang == null ? "" : c.lang, co = c.country == null ? "" : c.country;
+                String lo = c.logo == null ? "" : c.logo;
+                upd.clearBindings();
+                String[] vals = {n, n, n, g, g, g, la, la, co, co, lo, lo, c.searchKey, c.searchKey};
+                for (int i = 0; i < vals.length; i++) upd.bindString(i + 1, vals[i]);
+                upd.bindLong(15, c.isBrazilPortuguese() ? 1 : 0);
+                upd.bindString(16, c.url.trim());
+                upd.executeUpdateDelete();
+            }
+            if (++batch >= 2000) commitBatch();
+            return isNew;
+        }
+        void finish() {
+            commitBatch();
+            try { ins.close(); upd.close(); } catch (Exception ignored) {}
+            totalChannels = dbCount("SELECT COUNT(*) FROM channels", null);
+        }
+    }
+
+    ImportSession newImportSession() {
+        importCancelled = false;
+        ImportSession s = new ImportSession(replaceMode);
+        if (replaceMode) {
+            replaceMode = false;
+            if (replaceBtn != null) {
+                replaceBtn.setText("🔀 Modo: somar à lista atual (toca pra substituir)");
+                replaceBtn.setBackground(rounded(SURFACE2, 14));
+            }
+        }
+        return s;
+    }
+
+
+    void logFilterCounts(String when) {
+        long total = dbCount("SELECT COUNT(*) FROM channels", null);
+        long br = dbCount("SELECT COUNT(*) FROM channels WHERE is_br=1", null);
+        long ok = dbCount("SELECT COUNT(*) FROM health h JOIN channels c ON c.url=h.url WHERE h.health=1", null);
+        long bad = dbCount("SELECT COUNT(*) FROM health h JOIN channels c ON c.url=h.url WHERE h.health=2", null);
+        long fav = dbCount("SELECT COUNT(*) FROM favorites f JOIN channels c ON c.url=f.url", null);
+        totalChannels = total;
+        log("Filtro (" + when + "): total=" + total + " Brasil/Português=" + br
+                + " comSinal=" + ok + " semSinal=" + bad + " favoritos=" + fav);
+    }
+
     void testSignal() {
-        if (shown.isEmpty()) { toast("Nenhum canal na tela pra testar"); return; }
-        final List<Ch> targets = new ArrayList<>(shown.subList(0, Math.min(shown.size(), 80)));
+        if (shownTotal == 0) { toast("Nenhum canal na tela pra testar"); return; }
+        final List<Ch> targets = queryChannels(currentWhere(), 80, 0);
         testing = true;
         testBtn.setText("⏹ Parar teste");
         testStatus.setVisibility(View.VISIBLE);
         testStatus.setText("Testando 0/" + targets.size() + "…");
         log("Teste de sinal: começando em " + targets.size() + " canais da tela"
-                + (shown.size() > targets.size() ? " (primeiros 80 de " + shown.size() + ")" : ""));
+                + (shownTotal > targets.size() ? " (primeiros 80 de " + shownTotal + ")" : ""));
         new Thread(() -> {
             java.util.concurrent.ExecutorService pool =
                     java.util.concurrent.Executors.newFixedThreadPool(6);
@@ -904,6 +1112,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> {
                         testStatus.setText("Testando " + d + "/" + targets.size()
                                 + "…  ● " + okCount.get() + " com sinal");
+                        pageCache.clear();
                         if (channelAdapter != null) channelAdapter.notifyDataSetChanged();
                     });
                 }));
@@ -927,12 +1136,14 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    // Excluir canais sem sinal: favoritos NUNCA entram (protegidos).
+    long noSignalCount(boolean favorites) {
+        return dbCount("SELECT COUNT(*) FROM channels c JOIN health h ON h.url=c.url "
+                + "WHERE h.health=2 AND " + (favorites ? "EXISTS" : "NOT EXISTS")
+                + "(SELECT 1 FROM favorites f WHERE f.url=c.url)", null);
+    }
+
     void confirmRemoveNoSignal() {
-        int bad = 0, badFav = 0;
-        for (Ch c : channels) if (c.health == 2) {
-            if (favs.contains(c.url)) badFav++; else bad++;
-        }
+        long bad = noSignalCount(false), badFav = noSignalCount(true);
         if (bad == 0) {
             toast(badFav > 0
                     ? "Só favoritos estão sem sinal — eles ficam protegidos ⭐"
@@ -949,34 +1160,27 @@ public class MainActivity extends Activity {
     }
 
     void removeNoSignal(boolean auto) {
-        int before = channels.size(), keptFav = 0;
-        List<Ch> kept = new ArrayList<>();
-        for (Ch c : channels) {
-            if (c.health == 2 && !favs.contains(c.url)) continue;
-            if (c.health == 2) keptFav++;
-            kept.add(c);
-        }
-        int removed = before - kept.size();
+        long keptFav = noSignalCount(true);
+        int removed = db.delete("channels",
+                "EXISTS(SELECT 1 FROM health h WHERE h.url=channels.url AND h.health=2) "
+                + "AND NOT EXISTS(SELECT 1 FROM favorites f WHERE f.url=channels.url)", null);
         if (removed == 0) {
             if (!auto) toast("Nenhum canal sem sinal pra excluir");
             return;
         }
-        channels = kept;
-        savePlaylist(serializePlaylist());
-        saveHealth();
         groupBarSignature = "";
         refresh();
         log("Sem sinal: " + removed + " canais excluídos"
                 + (auto ? " automaticamente após o teste" : " pelo usuário")
                 + (keptFav > 0 ? "; " + keptFav + " favorito(s) sem sinal mantidos" : "")
-                + "; restam " + channels.size());
-        toast("🗑 " + removed + " canais sem sinal excluídos. Restam " + channels.size() + ".");
+                + "; restam " + totalChannels);
+        toast("🗑 " + removed + " canais sem sinal excluídos. Restam " + totalChannels + ".");
         logFilterCounts("exclusão sem sinal");
     }
 
     void setSelectMode(boolean on) {
         selectMode = on;
-        if (!on) selectedUrls.clear();
+        if (!on) { selectedUrls.clear(); selectAllFiltered = false; }
         if (selBar != null) selBar.setVisibility(on ? View.VISIBLE : View.GONE);
         if (selectBtn != null) selectBtn.setText(on ? "☑ Selecionando…" : "☑ Selecionar");
         updateSelBar();
@@ -984,62 +1188,83 @@ public class MainActivity extends Activity {
     }
 
     void updateSelBar() {
-        if (selCount != null) selCount.setText(selectedUrls.size() + " selecionado(s)");
+        if (selCount != null) selCount.setText(selectedCount() + " selecionado(s)");
     }
 
     void confirmDeleteSelected() {
-        if (selectedUrls.isEmpty()) { toast("Nenhum canal selecionado"); return; }
-        int favSel = 0;
-        for (Ch c : channels) if (selectedUrls.contains(c.url) && favs.contains(c.url)) favSel++;
+        long count = selectedCount();
+        if (count == 0) { toast("Nenhum canal selecionado"); return; }
+        long favSel;
+        if (selectAllFiltered) {
+            Where w = whereFor(selGroup, selBr, true, selSignal, selQuery);
+            favSel = dbCount("SELECT COUNT(*) FROM channels c WHERE " + w.sql, w.arr());
+            // exclusões individuais de favoritos não descontadas: número é teto, ok pro aviso
+        } else {
+            favSel = 0;
+            for (String u : selectedUrls)
+                favSel += dbCount("SELECT COUNT(*) FROM favorites WHERE url=?", new String[]{u});
+        }
+        final long favSelF = favSel;
         new AlertDialog.Builder(this)
-                .setTitle("Excluir " + selectedUrls.size() + " canal(is)?")
+                .setTitle("Excluir " + count + " canal(is)?")
                 .setMessage("Eles saem da biblioteca deste aparelho."
-                        + (favSel > 0 ? "\n⚠ " + favSel + " deles é favorito e também sai." : "")
+                        + (favSelF > 0 ? "\n⚠ " + favSelF + " deles é favorito e também sai." : "")
                         + "\nNão dá pra desfazer (dá pra importar a lista de novo).")
                 .setPositiveButton("Excluir", (d, w) -> {
-                    int before = channels.size();
-                    List<Ch> kept = new ArrayList<>();
-                    for (Ch c : channels) if (!selectedUrls.contains(c.url)) kept.add(c);
-                    channels = kept;
-                    favs.removeAll(selectedUrls);
-                    prefs.edit().putStringSet("favs", favs).apply();
-                    savePlaylist(serializePlaylist());
-                    saveHealth();
+                    int removed;
+                    db.beginTransaction();
+                    try {
+                        if (selectAllFiltered) {
+                            Where where = whereFor(selGroup, selBr, selFav, selSignal, selQuery);
+                            String sql = "DELETE FROM channels WHERE url IN "
+                                    + "(SELECT c.url FROM channels c WHERE " + where.sql + ")";
+                            // exclusões via tabela temporária (pode ser muita coisa)
+                            db.execSQL("CREATE TEMP TABLE IF NOT EXISTS sel_excl(url TEXT PRIMARY KEY)");
+                            db.delete("sel_excl", null, null);
+                            SQLiteStatement st = db.compileStatement(
+                                    "INSERT OR IGNORE INTO sel_excl(url) VALUES(?)");
+                            for (String u : selectedUrls) {
+                                st.clearBindings(); st.bindString(1, u); st.executeInsert();
+                            }
+                            st.close();
+                            sql = "DELETE FROM channels WHERE url IN "
+                                    + "(SELECT c.url FROM channels c WHERE " + where.sql + ") "
+                                    + "AND url NOT IN (SELECT url FROM sel_excl)";
+                            SQLiteStatement del = db.compileStatement(sql);
+                            for (int i = 0; i < where.args.size(); i++)
+                                del.bindString(i + 1, where.args.get(i));
+                            removed = del.executeUpdateDelete();
+                            del.close();
+                            db.delete("sel_excl", null, null);
+                        } else {
+                            removed = 0;
+                            SQLiteStatement del = db.compileStatement(
+                                    "DELETE FROM channels WHERE url=?");
+                            for (String u : selectedUrls) {
+                                del.clearBindings(); del.bindString(1, u);
+                                removed += del.executeUpdateDelete();
+                            }
+                            del.close();
+                        }
+                        db.execSQL("DELETE FROM favorites WHERE url NOT IN (SELECT url FROM channels)");
+                        db.setTransactionSuccessful();
+                    } finally { db.endTransaction(); }
                     groupBarSignature = "";
-                    log("Seleção: " + (before - channels.size()) + " canais excluídos em lote; restam " + channels.size());
-                    toast("🗑 " + (before - channels.size()) + " excluídos. Restam " + channels.size() + ".");
+                    log("Seleção: " + removed + " canais excluídos em lote");
                     setSelectMode(false);
+                    toast("🗑 " + removed + " excluídos. Restam " + totalChannels + ".");
                 })
                 .setNegativeButton("Cancelar", null).show();
     }
 
-    String serializePlaylist(List<Ch> list) {
-        StringBuilder sb = new StringBuilder("#EXTM3U\n");
-        for (Ch c : list) {
-            String g = c.group == null ? "Sem grupo" : c.group.replace("\"", "'").replace("\n", " ");
-            String n = c.name == null ? "Canal" : c.name.replace("\n", " ");
-            sb.append("#EXTINF:-1 group-title=\"").append(g).append("\"");
-            if (c.lang != null && !c.lang.isEmpty())
-                sb.append(" tvg-language=\"").append(c.lang.replace("\"", "'")).append("\"");
-            if (c.country != null && !c.country.isEmpty())
-                sb.append(" tvg-country=\"").append(c.country.replace("\"", "'")).append("\"");
-            if (c.logo != null && !c.logo.isEmpty())
-                sb.append(" tvg-logo=\"").append(c.logo.replace("\"", "'")).append("\"");
-            sb.append(",").append(n).append("\n");
-            sb.append(c.url).append("\n");
-        }
-        return sb.toString();
-    }
-
     void confirmDeleteAll() {
-        if (channels.isEmpty()) { toast("Nenhum canal pra apagar"); return; }
-        int favCount = 0;
-        for (Ch c : channels) if (favs.contains(c.url)) favCount++;
-        final int total = channels.size(), favsN = favCount;
+        long total = dbCount("SELECT COUNT(*) FROM channels", null);
+        if (total == 0) { toast("Nenhum canal pra apagar"); return; }
+        long favCount = dbCount("SELECT COUNT(*) FROM favorites f JOIN channels c ON c.url=f.url", null);
         new AlertDialog.Builder(this)
                 .setTitle("⚠ Apagar TODOS os canais?")
                 .setMessage("Vão sair os " + total + " canais salvos neste aparelho"
-                        + (favsN > 0 ? ", incluindo " + favsN + " favorito(s)" : "")
+                        + (favCount > 0 ? ", incluindo " + favCount + " favorito(s)" : "")
                         + ".\n\nNão dá pra desfazer. Se quiser guardar, exporta o .m3u antes ⬆")
                 .setPositiveButton("Continuar", (d, w) -> new AlertDialog.Builder(this)
                         .setTitle("Tem certeza mesmo?")
@@ -1050,14 +1275,13 @@ public class MainActivity extends Activity {
     }
 
     void deleteAllChannels() {
-        int total = channels.size();
-        channels = new ArrayList<>();
-        shown.clear();
-        selectedUrls.clear();
-        favs.clear();
-        prefs.edit().putStringSet("favs", favs).apply();
-        savePlaylist("#EXTM3U\n");
-        saveHealth();
+        long total = dbCount("SELECT COUNT(*) FROM channels", null);
+        db.delete("channels", null, null);
+        db.delete("favorites", null, null);
+        db.delete("health", null, null);
+        prefs.edit().putStringSet("favs", new HashSet<>()).apply();
+        try { new File(getFilesDir(), "playlist.m3u").delete(); } catch (Exception ignored) {}
+        try { new File(getFilesDir(), "health.tsv").delete(); } catch (Exception ignored) {}
         group = "Todos"; favOnly = false; brOnly = false; signalOnly = false;
         groupBarSignature = "";
         setSelectMode(false);
@@ -1069,54 +1293,79 @@ public class MainActivity extends Activity {
     }
 
     void pickExport() {
-        if (channels.isEmpty()) { toast("Nenhum canal pra exportar"); return; }
-        List<Ch> favList = new ArrayList<>(), brList = new ArrayList<>();
-        for (Ch c : channels) {
-            if (favs.contains(c.url)) favList.add(c);
-            if (c.isBrazilPortuguese()) brList.add(c);
-        }
+        long total = dbCount("SELECT COUNT(*) FROM channels", null);
+        if (total == 0) { toast("Nenhum canal pra exportar"); return; }
+        long favN = dbCount("SELECT COUNT(*) FROM channels c WHERE EXISTS"
+                + "(SELECT 1 FROM favorites f WHERE f.url=c.url)", null);
+        long brN = dbCount("SELECT COUNT(*) FROM channels WHERE is_br=1", null);
         String[] opts = {
-            "Todos os canais (" + channels.size() + ")",
-            "Só os da tela/filtro atual (" + shown.size() + ")",
-            "Só favoritos (" + favList.size() + ")",
-            "Só Brasil/Português (" + brList.size() + ")",
+            "Todos os canais (" + total + ")",
+            "Só os da tela/filtro atual (" + shownTotal + ")",
+            "Só favoritos (" + favN + ")",
+            "Só Brasil/Português (" + brN + ")",
             "Só com sinal confirmado (" + countHealth(1) + ")"
         };
         new AlertDialog.Builder(this).setTitle("Exportar .m3u pra compartilhar")
                 .setItems(opts, (d, w) -> {
-                    List<Ch> out;
-                    if (w == 0) out = channels;
-                    else if (w == 1) out = new ArrayList<>(shown);
-                    else if (w == 2) out = favList;
-                    else if (w == 3) out = brList;
-                    else { out = new ArrayList<>(); for (Ch c : channels) if (c.health == 1) out.add(c); }
-                    exportM3u(out, opts[w]);
+                    Where where;
+                    if (w == 0) where = whereFor("Todos", false, false, false, "");
+                    else if (w == 1) where = currentWhere();
+                    else if (w == 2) where = whereFor("Todos", false, true, false, "");
+                    else if (w == 3) where = whereFor("Todos", true, false, false, "");
+                    else where = whereFor("Todos", false, false, true, "");
+                    exportM3u(where, opts[w]);
                 }).show();
     }
 
-    int countHealth(int h) { int n = 0; for (Ch c : channels) if (c.health == h) n++; return n; }
+    long countHealth(int h) {
+        return dbCount("SELECT COUNT(*) FROM channels c JOIN health hh ON hh.url=c.url "
+                + "WHERE hh.health=" + h, null);
+    }
 
-    void exportM3u(List<Ch> out, String label) {
-        if (out.isEmpty()) { toast("Nada pra exportar nessa opção"); return; }
-        try {
-            File dir = new File(getCacheDir(), "export");
-            if (!dir.exists()) dir.mkdirs();
-            File f = new File(dir, "lumetv-canais.m3u");
-            try (FileOutputStream os = new FileOutputStream(f)) {
-                os.write(serializePlaylist(out).getBytes("UTF-8"));
+    void exportM3u(Where where, String label) {
+        long count = dbCount("SELECT COUNT(*) FROM channels c WHERE " + where.sql, where.arr());
+        if (count == 0) { toast("Nada pra exportar nessa opção"); return; }
+        toast("Exportando " + count + " canais…");
+        new Thread(() -> {
+            try {
+                File dir = new File(getCacheDir(), "export");
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, "lumetv-canais.m3u");
+                long written = 0;
+                try (BufferedWriter bw = new BufferedWriter(new OutputStreamWriter(
+                        new FileOutputStream(f), "UTF-8"), 65536);
+                     Cursor cur = db.rawQuery(
+                        "SELECT c.name,c.grp,c.url,c.lang,c.country,c.logo FROM channels c WHERE "
+                        + where.sql + " ORDER BY c.rowid", where.arr())) {
+                    bw.write("#EXTM3U\n");
+                    while (cur.moveToNext()) {
+                        String n = cur.getString(0) == null ? "Canal" : cur.getString(0).replace("\n", " ");
+                        String g = cur.getString(1) == null ? "Sem grupo" : cur.getString(1).replace("\"", "'");
+                        bw.write("#EXTINF:-1 group-title=\"" + g + "\"");
+                        String la = cur.getString(3), co = cur.getString(4), lo = cur.getString(5);
+                        if (la != null && !la.isEmpty()) bw.write(" tvg-language=\"" + la.replace("\"", "'") + "\"");
+                        if (co != null && !co.isEmpty()) bw.write(" tvg-country=\"" + co.replace("\"", "'") + "\"");
+                        if (lo != null && !lo.isEmpty()) bw.write(" tvg-logo=\"" + lo.replace("\"", "'") + "\"");
+                        bw.write("," + n + "\n" + cur.getString(2) + "\n");
+                        written++;
+                    }
+                }
+                final long writtenF = written;
+                log("Exportar: " + writtenF + " canais (" + label + ") em lumetv-canais.m3u");
+                runOnUiThread(() -> {
+                    Intent i = new Intent(Intent.ACTION_SEND);
+                    i.setType("audio/x-mpegurl");
+                    i.putExtra(Intent.EXTRA_SUBJECT, "Canais do LumeTV (" + writtenF + ")");
+                    i.putExtra(Intent.EXTRA_STREAM,
+                            Uri.parse("content://" + getPackageName() + ".files/export.m3u"));
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(i, "Enviar lista .m3u"));
+                });
+            } catch (Exception e) {
+                log("Exportar: ERRO " + e);
+                runOnUiThread(() -> toast("Não consegui exportar 😢 Detalhes em Logs."));
             }
-            log("Exportar: " + out.size() + " canais (" + label + ") em lumetv-canais.m3u");
-            Intent i = new Intent(Intent.ACTION_SEND);
-            i.setType("audio/x-mpegurl");
-            i.putExtra(Intent.EXTRA_SUBJECT, "Canais do LumeTV (" + out.size() + ")");
-            i.putExtra(Intent.EXTRA_STREAM,
-                    Uri.parse("content://" + getPackageName() + ".files/export.m3u"));
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(Intent.createChooser(i, "Enviar lista .m3u"));
-        } catch (Exception e) {
-            log("Exportar: ERRO " + e);
-            toast("Não consegui exportar 😢 Detalhes em Logs.");
-        }
+        }).start();
     }
 
     boolean probe(Ch c) {
@@ -1180,6 +1429,15 @@ public class MainActivity extends Activity {
         progress = new ProgressBar(this);
         progress.setVisibility(View.GONE);
         pageInsert.addView(progress, lpM(-1, -2, 8));
+        cancelImportBtn = btn("⏹ Cancelar importação (parcial fica salvo)", false);
+        cancelImportBtn.setVisibility(View.GONE);
+        cancelImportBtn.setOnClickListener(v -> {
+            importCancelled = true;
+            cancelImportBtn.setEnabled(false);
+            cancelImportBtn.setText("Cancelando…");
+            log("Importar: cancelamento pedido pelo usuário");
+        });
+        pageInsert.addView(cancelImportBtn, lpM(-1, -2, 8));
 
         insertStatus = tv("", 17, MUTED);
         insertStatus.setBackground(rounded(SURFACE, 14));
@@ -1252,6 +1510,11 @@ public class MainActivity extends Activity {
 
     void setBusy(boolean busy, String msg) {
         progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+        if (cancelImportBtn != null) {
+            cancelImportBtn.setVisibility(busy ? View.VISIBLE : View.GONE);
+            cancelImportBtn.setEnabled(true);
+            cancelImportBtn.setText("⏹ Cancelar importação (parcial fica salvo)");
+        }
         fetchBtn.setEnabled(!busy);
         fetchBtn.setText(busy ? "Carregando…" : "⬇ Carregar lista do link");
         if (msg != null) setInsertStatus(msg, MUTED);
@@ -1307,6 +1570,7 @@ public class MainActivity extends Activity {
     }
 
     // ---------- Importação ----------
+
     void importFromUrl(String u) {
         if (u.isEmpty()) { setInsertStatus("Cola um link primeiro 🙂", WARN); return; }
         if (u.contains("#EXTINF") || u.startsWith("#EXTM3U")) {
@@ -1318,8 +1582,6 @@ public class MainActivity extends Activity {
             u = "https://" + u;
             log("Importar: link sem esquema, assumindo https://");
         }
-        // .m3u8 pode ser lista de canais OU stream HLS único: baixa e distingue no parse.
-        // Link direto de um canal só (.ts/.mp4) não é lista: vira 1 canal.
         String path = u.split("\\?")[0].toLowerCase();
         if ((path.endsWith(".ts") || path.endsWith(".mp4"))
                 && !u.toLowerCase().contains("get.php")) {
@@ -1328,13 +1590,12 @@ public class MainActivity extends Activity {
                 String host = new URL(u).getHost();
                 if (host != null) name = host;
             } catch (Exception e) {}
-            ParseResult r = new ParseResult();
-            Ch direct = new Ch(name, "Direto", u);
-            direct.refreshKey();
-            r.channels.add(direct);
-            r.urls = 1;
             log("Importar: link de canal único detectado: " + maskUrl(u));
-            applyImport(r, "#EXTM3U\n#EXTINF:-1 group-title=\"Direto\"," + name + "\n" + u + "\n", "canal direto");
+            ImportSession session = newImportSession();
+            ParseResult r = new ParseResult(); r.urls = 1; r.parsed = 1;
+            try { session.onChannel(new Ch(name, "Direto", u)); } catch (IOException e) {}
+            session.finish();
+            finishImport(r, session, "", "canal direto", false);
             return;
         }
         if (u.toLowerCase().contains("get.php") && !u.toLowerCase().contains("type=")) {
@@ -1344,31 +1605,35 @@ public class MainActivity extends Activity {
         final String url = u;
         setBusy(true, "Baixando a lista… isso pode demorar numa internet lenta.");
         log("Importar: baixando " + maskUrl(url));
+        final ImportSession session = newImportSession();
         new Thread(() -> {
             try {
-                ParseResult r = downloadParse(url);
+                ParseResult r = downloadParse(url, session);
                 logParse("download", r, r.firstContent);
-                if (r.hlsStream && r.extinf == 0) {
+                if (r.hlsStream && r.extinf == 0 && session.parsed == 0) {
                     log("Importar: .m3u8 é stream HLS único (variantes=" + r.hlsVariants
                             + ", segmentos=" + r.hlsSegments + "), não lista — vira 1 canal");
-                    String nm = guessName(url, 1);
-                    ParseResult one = new ParseResult();
-                    Ch ch = new Ch(nm, "Direto", url); ch.refreshKey();
-                    one.channels.add(ch); one.urls = 1; r = one;
+                    session.onChannel(new Ch(guessName(url, 1), "Direto", url));
+                    r.parsed = 1;
                 } else if (url.toLowerCase().split("\\?")[0].endsWith(".m3u8")) {
-                    log("Importar: .m3u8 é lista de canais (" + r.channels.size() + " canais)");
+                    log("Importar: .m3u8 é lista de canais (" + session.parsed + " canais)");
                 }
+                session.finish();
                 final ParseResult fr = r;
-                runOnUiThread(() -> { setBusy(false, null); applyImport(fr, fr.firstContent, "link"); });
-            } catch (OutOfMemoryError e) {
-                log("Importar: ERRO memória insuficiente pra lista desse tamanho");
-                runOnUiThread(() -> { setBusy(false, null);
-                    setInsertStatus("Lista grande demais pra memória do aparelho 😢\nDivide em partes menores e importa uma de cada vez (elas somam).", ERR); });
+                runOnUiThread(() -> { setBusy(false, null); finishImport(fr, session, fr.firstContent, "link", false); });
+            } catch (ImportCancelled e) {
+                session.finish();
+                log("Importar: cancelado pelo usuário; parcial mantido (" + session.parsed + " canais lidos)");
+                runOnUiThread(() -> { setBusy(false, null); finishImport(new ParseResult(), session, "", "link", true); });
             } catch (Exception e) {
-                log("Importar: ERRO no download: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                session.finish();
+                log("Importar: ERRO no download: " + e.getClass().getSimpleName() + ": " + e.getMessage()
+                        + (session.parsed > 0 ? " (parcial de " + session.parsed + " canais mantido)" : ""));
                 runOnUiThread(() -> {
                     setBusy(false, null);
-                    setInsertStatus("Não consegui baixar a lista 😢\nMotivo: " + humanError(e)
+                    refresh();
+                    setInsertStatus("Não consegui baixar a lista inteira 😢\nMotivo: " + humanError(e)
+                            + (session.parsed > 0 ? "\n✅ " + session.novos + " canais novos já ficaram salvos." : "")
                             + "\n\nConfere se o link está completo e se a internet tá de pé. "
                             + "Detalhes na aba Logs.", ERR);
                 });
@@ -1390,34 +1655,31 @@ public class MainActivity extends Activity {
     void importTextAsync(String text, String source) {
         setBusy(true, "Lendo a lista…");
         log("Importar: lendo " + source + " (" + text.length() + " caracteres)");
+        final ImportSession session = newImportSession();
         new Thread(() -> {
-            ParseResult r = parse(text);
-            logParse(source, r, text);
-            runOnUiThread(() -> { setBusy(false, null); applyImport(r, text, source); });
+            try {
+                ParseResult r = parseReader(new BufferedReader(new StringReader(text)), null, session);
+                logParse(source, r, text);
+                session.finish();
+                runOnUiThread(() -> { setBusy(false, null); finishImport(r, session, text, source, false); });
+            } catch (ImportCancelled e) {
+                session.finish();
+                runOnUiThread(() -> { setBusy(false, null); finishImport(new ParseResult(), session, "", source, true); });
+            } catch (Exception e) {
+                session.finish();
+                log("Importar: ERRO " + e);
+                runOnUiThread(() -> { setBusy(false, null); refresh();
+                    setInsertStatus("Não consegui ler o conteúdo 😢 Motivo: " + e.getMessage(), ERR); });
+            }
         }).start();
     }
 
-
-    static void mergeInto(ParseResult total, ParseResult r) {
-        Set<String> seen = new HashSet<>();
-        for (Ch c : total.channels) seen.add(c.url);
-        for (Ch c : r.channels) {
-            if (seen.add(c.url)) total.channels.add(c); else total.duplicates++;
-        }
-        total.lines += r.lines; total.extinf += r.extinf; total.urls += r.urls;
-        total.skipped += r.skipped; total.duplicates += r.duplicates; total.bytes += r.bytes;
-        if (total.firstContent.isEmpty()) total.firstContent = r.firstContent;
-        Set<String> g = new HashSet<>();
-        for (Ch c : total.channels) g.add(c.group);
-        total.groups = g.size();
-    }
-
-    /** ZIP com várias .m3u/.m3u8: importa todas somando, log por arquivo. */
-    ParseResult parseZip(InputStream rawIn, String label) throws IOException {
+    ParseResult parseZip(InputStream rawIn, String label, ImportSession session) throws IOException {
         ParseResult total = new ParseResult();
         ZipInputStream zin = new ZipInputStream(new BufferedInputStream(rawIn, 65536));
         ZipEntry e; int files = 0, ignored = 0;
         while ((e = zin.getNextEntry()) != null) {
+            if (importCancelled) throw new ImportCancelled();
             String en = e.getName();
             String low = en.toLowerCase();
             if (e.isDirectory()) continue;
@@ -1428,25 +1690,31 @@ public class MainActivity extends Activity {
             }
             files++;
             runOnUiThread(() -> setInsertStatus(label + "… lendo " + en + " 📦", MUTED));
-            // Não fechar o zin: parseReader lê até o fim da entrada atual.
             CountingInputStream cin = new CountingInputStream(zin);
             BufferedReader br = new BufferedReader(
                     new InputStreamReader(cin, Charset.forName("UTF-8")), 65536);
-            ParseResult r = parseReader(br, null);
+            long beforeParsed = session.parsed, beforeNovos = session.novos;
+            ParseResult r = parseReader(br, (bytes, lines, chs) -> {
+                long mb = cin.count / (1024 * 1024);
+                runOnUiThread(() -> setInsertStatus(label + "… " + en + "\n"
+                        + mb + " MB lidos, " + session.parsed + " canais até agora 📺", MUTED));
+            }, session);
             r.bytes = cin.count;
             if (r.hlsStream && r.extinf == 0) {
                 log("ZIP: " + en + " é stream HLS único (sem endereço tocável no arquivo), pulado");
                 continue;
             }
-            log("ZIP: " + en + " — " + r.channels.size() + " canais, " + r.bytes + " bytes, duplicados=" + r.duplicates);
-            mergeInto(total, r);
-            if (total.channels.size() > MAX_CHANNELS)
-                throw new IOException("canais demais no ZIP (mais de " + MAX_CHANNELS + ") — divide em partes menores.");
+            log("ZIP: " + en + " — " + r.parsed + " canais (" + (session.novos - beforeNovos)
+                    + " novos), " + r.bytes + " bytes, duplicados=" + r.duplicates);
+            total.lines += r.lines; total.extinf += r.extinf; total.urls += r.urls;
+            total.skipped += r.skipped; total.duplicates += r.duplicates;
+            total.bytes += r.bytes; total.parsed += r.parsed;
+            if (total.firstContent.isEmpty()) total.firstContent = r.firstContent;
             if (total.bytes > MAX_LIST_BYTES)
                 throw new IOException("ZIP grande demais descompactado (mais de 512 MB) — divide em partes menores.");
         }
         log("ZIP: " + files + " listas lidas, " + ignored + " arquivos ignorados, total "
-                + total.channels.size() + " canais");
+                + total.parsed + " canais");
         if (files == 0) total.firstContent = "ZIP sem nenhuma .m3u/.m3u8 dentro";
         return total;
     }
@@ -1457,11 +1725,10 @@ public class MainActivity extends Activity {
 
     void logParse(String source, ParseResult r, String text) {
         log("Parse (" + source + "): linhas=" + r.lines + " EXTINF=" + r.extinf
-                + " urls=" + r.urls + " canais=" + r.channels.size()
+                + " urls=" + r.urls + " canais=" + r.parsed
                 + " grupos=" + r.groups + " ignoradas=" + r.skipped + " duplicados=" + r.duplicates);
-        if (r.channels.isEmpty()) {
-            String kind = sniffKind(text);
-            log("Parse: NENHUM canal. Conteúdo parece: " + kind
+        if (r.parsed == 0) {
+            log("Parse: NENHUM canal. Conteúdo parece: " + sniffKind(text)
                     + " | começo: " + r.firstContent);
         }
     }
@@ -1489,8 +1756,7 @@ public class MainActivity extends Activity {
         return m;
     }
 
-    /** Download com redirects manuais (inclui http<->https), UA de navegador e gzip. */
-    ParseResult downloadParse(String urlStr) throws Exception {
+    ParseResult downloadParse(String urlStr, ImportSession session) throws Exception {
         String current = urlStr;
         for (int hop = 0; hop <= 8; hop++) {
             HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
@@ -1534,12 +1800,12 @@ public class MainActivity extends Activity {
             ParseResult r;
             if (isZipMagic(magic)) {
                 log("Download: conteúdo é ZIP, lendo listas de dentro");
-                r = parseZip(pb, "Baixando ZIP");
+                r = parseZip(pb, "Baixando ZIP", session);
             } else {
-                r = parseStream(pb, cs, "Baixando e lendo a lista");
+                r = parseStream(pb, cs, "Baixando e lendo a lista", session);
             }
             c.disconnect();
-            log("Download+parse em fluxo: " + r.bytes + " bytes, " + r.channels.size() + " canais");
+            log("Download+parse em fluxo: " + r.bytes + " bytes, " + r.parsed + " canais");
             return r;
         }
         throw new IOException("redirects demais (loop?)");
@@ -1567,46 +1833,45 @@ public class MainActivity extends Activity {
         return new String(readBytes(in, cap), "UTF-8");
     }
 
-    // ---------- Parser M3U robusto ----------
     static final long MAX_LIST_BYTES = 512L * 1024 * 1024;
-    static final int MAX_CHANNELS = 400000;
 
     static class CountingInputStream extends FilterInputStream {
         long count = 0;
         CountingInputStream(InputStream in) { super(in); }
         public int read() throws IOException { int b = super.read(); if (b >= 0) count++; return b; }
         public int read(byte[] b, int off, int len) throws IOException {
-            int n = super.read(b, off, len); if (n > 0) { count += n; if (count > MAX_LIST_BYTES) throw new IOException("lista grande demais (mais de 512 MB) — divide em partes menores."); } return n;
+            int n = super.read(b, off, len);
+            if (n > 0) {
+                count += n;
+                if (count > MAX_LIST_BYTES)
+                    throw new IOException("lista grande demais (mais de 512 MB) — divide em partes menores.");
+            }
+            return n;
         }
     }
 
     interface ProgressCb { void onProgress(long bytes, int lines, int channels); }
 
-    ParseResult parseStream(InputStream rawIn, Charset cs, String label) throws IOException {
+    ParseResult parseStream(InputStream rawIn, Charset cs, String label,
+                            ImportSession session) throws IOException {
         CountingInputStream cin = new CountingInputStream(new BufferedInputStream(rawIn, 65536));
         BufferedReader br = new BufferedReader(new InputStreamReader(cin, cs), 65536);
         ParseResult r = parseReader(br, (bytes, lines, chs) -> {
             long mb = cin.count / (1024 * 1024);
             runOnUiThread(() -> setInsertStatus(label + "… " + mb + " MB lidos, "
-                    + chs + " canais até agora 📺", MUTED));
-        });
+                    + session.parsed + " canais até agora 📺", MUTED));
+        }, session);
         r.bytes = cin.count;
         br.close();
         return r;
     }
 
-    static ParseResult parse(String text) {
-        if (text == null) return new ParseResult();
-        try { return parseReader(new BufferedReader(new StringReader(text)), null); }
-        catch (IOException e) { return new ParseResult(); }
-    }
-
-    static ParseResult parseReader(BufferedReader br, ProgressCb cb) throws IOException {
+    static ParseResult parseReader(BufferedReader br, ProgressCb cb,
+                                   ChannelSink sink) throws IOException {
         ParseResult r = new ParseResult();
         String name = null, grp = "Sem grupo", extGrp = null, lang = "", country = "", logo = "";
         boolean pendingVariant = false, sawTargetDuration = false;
         Set<String> groups = new HashSet<>();
-        Set<String> seenUrls = new HashSet<>();
         String raw;
         long lastProgress = 0;
         while ((raw = br.readLine()) != null) {
@@ -1614,7 +1879,7 @@ public class MainActivity extends Activity {
             r.lines++;
             if (cb != null && r.lines - lastProgress >= 20000) {
                 lastProgress = r.lines;
-                cb.onProgress(0, r.lines, r.channels.size());
+                cb.onProgress(0, r.lines, r.parsed);
             }
             if (l.isEmpty()) continue;
             if (r.firstContent.isEmpty())
@@ -1632,7 +1897,7 @@ public class MainActivity extends Activity {
                 logo = lg2 == null ? "" : lg2;
                 name = extinfName(l);
                 if (name == null || name.isEmpty()) name = attr(l, "tvg-name");
-                if (name == null || name.isEmpty()) name = "Canal " + (r.channels.size() + 1);
+                if (name == null || name.isEmpty()) name = "Canal " + (r.parsed + 1);
             } else if (low.startsWith("#extgrp:")) {
                 extGrp = l.substring(8).trim();
                 if (extGrp.isEmpty()) extGrp = null;
@@ -1647,7 +1912,6 @@ public class MainActivity extends Activity {
                 boolean segmentLike = pathOnly.endsWith(".ts") || pathOnly.endsWith(".m4s")
                         || pathOnly.endsWith(".aac") || pathOnly.endsWith(".mp4");
                 if (pendingVariant || (name == null && segmentLike && sawTargetDuration)) {
-                    // variante/segmento de um stream HLS único, não é canal da lista
                     if (segmentLike) r.hlsSegments++;
                     pendingVariant = false;
                     continue;
@@ -1655,19 +1919,14 @@ public class MainActivity extends Activity {
                 pendingVariant = false;
                 r.urls++;
                 String url = l.replace(" ", "%20");
-                if (!seenUrls.add(url)) { r.duplicates++; }
-                else {
-                    if (r.channels.size() >= MAX_CHANNELS)
-                        throw new IOException("lista com canais demais (mais de " + MAX_CHANNELS
-                                + ") — memória do aparelho não aguenta; divide a lista em partes menores.");
-                    String n = name;
-                    if (n == null) n = guessName(l, r.channels.size() + 1);
-                    Ch ch = new Ch(n, grp, url);
-                    ch.lang = lang; ch.country = country; ch.logo = logo;
-                    ch.refreshKey();
-                    r.channels.add(ch);
-                    groups.add(grp);
-                }
+                String n = name;
+                if (n == null) n = guessName(l, r.parsed + 1);
+                Ch ch = new Ch(n, grp, url);
+                ch.lang = lang; ch.country = country; ch.logo = logo;
+                boolean isNew = sink.onChannel(ch);
+                if (!isNew) r.duplicates++;
+                r.parsed++;
+                groups.add(grp);
                 lang = ""; country = ""; logo = "";
                 name = null;
                 grp = extGrp != null ? extGrp : "Sem grupo";
@@ -1695,7 +1954,6 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    /** Nome = texto depois da primeira vírgula fora de aspas. */
     static String extinfName(String line) {
         boolean inQuotes = false;
         for (int i = 0; i < line.length(); i++) {
@@ -1716,155 +1974,143 @@ public class MainActivity extends Activity {
         return "Canal " + n;
     }
 
-    void applyImport(ParseResult r, String rawText, String source) {
-        if (r.channels.isEmpty()) {
+    void finishImport(ParseResult r, ImportSession session, String rawText,
+                      String source, boolean cancelled) {
+        totalChannels = dbCount("SELECT COUNT(*) FROM channels", null);
+        if (session.parsed == 0) {
             String kind = sniffKind(rawText);
             setInsertStatus("Nenhum canal encontrado 😢\nO conteúdo parece: " + kind + "."
-                    + (channels.isEmpty() ? "" : "\nTua lista anterior (" + channels.size() + " canais) foi mantida.")
+                    + (totalChannels == 0 ? "" : "\nTua lista anterior (" + totalChannels + " canais) foi mantida.")
                     + "\nDetalhes na aba Logs — copia e manda pra Summy se travar.", ERR);
-            log("Importar: falhou, 0 canais via " + source + "; lista anterior mantida (" + channels.size() + ")");
+            log("Importar: falhou, 0 canais via " + source + "; lista anterior mantida (" + totalChannels + ")");
+            refresh();
             return;
         }
-        int novos = 0, existentes = 0;
-        if (replaceMode) {
-            channels = new ArrayList<>();
-            replaceMode = false;
-            if (replaceBtn != null) {
-                replaceBtn.setText("🔀 Modo: somar à lista atual (toca pra substituir)");
-                replaceBtn.setBackground(rounded(SURFACE2, 14));
-            }
-            log("Importar: modo SUBSTITUIR — lista anterior descartada por escolha do usuário");
-        }
-        Map<String, Ch> byUrl = new LinkedHashMap<>();
-        for (Ch c : channels) byUrl.put(c.url.trim(), c);
-        for (Ch c : r.channels) {
-            String key = c.url.trim();
-            Ch old = byUrl.get(key);
-            if (old == null) {
-                byUrl.put(key, c);
-                novos++;
-            } else {
-                existentes++;
-                if (c.name != null && !c.name.isEmpty() && !c.name.matches("Canal \\d+")) old.name = c.name;
-                if (c.group != null && !c.group.isEmpty() && !c.group.equals("Sem grupo")) old.group = c.group;
-                if (c.lang != null && !c.lang.isEmpty()) old.lang = c.lang;
-                if (c.country != null && !c.country.isEmpty()) old.country = c.country;
-                if (c.logo != null && !c.logo.isEmpty()) old.logo = c.logo;
-                old.refreshKey();
-            }
-        }
-        channels = new ArrayList<>(byUrl.values());
-        group = "Todos";
-        favOnly = false;
-        brOnly = false;
+        group = "Todos"; favOnly = false; brOnly = false; signalOnly = false;
+        groupBarSignature = "";
         syncChips();
-        savePlaylist(serializePlaylist());
         refresh();
-        setInsertStatus("✅ " + novos + " canais novos, " + existentes + " já existiam. "
-                + "Total agora: " + channels.size() + " canais 📺", OK);
-        log("Importar: SUCESSO via " + source + ": " + novos + " novos, " + existentes
-                + " já existiam, total=" + channels.size());
-        loadHealth();
+        setInsertStatus((cancelled ? "⏹ Importação cancelada, parcial mantido. " : "✅ ")
+                + session.novos + " canais novos, " + session.existentes + " já existiam. "
+                + "Total agora: " + totalChannels + " canais 📺", cancelled ? WARN : OK);
+        log("Importar: " + (cancelled ? "CANCELADO (parcial mantido)" : "SUCESSO")
+                + " via " + source + ": " + session.novos + " novos, " + session.existentes
+                + " já existiam, total=" + totalChannels);
         logFilterCounts("importação");
-        toast(novos + " novos • total " + channels.size() + " canais 📺");
+        toast(session.novos + " novos • total " + totalChannels + " canais 📺");
         show(pageChannels);
     }
 
-    String serializePlaylist() {
-        StringBuilder sb = new StringBuilder("#EXTM3U\n");
-        for (Ch c : channels) {
-            String g = c.group == null ? "Sem grupo" : c.group.replace("\"", "'").replace("\n", " ");
-            String n = c.name == null ? "Canal" : c.name.replace("\n", " ");
-            sb.append("#EXTINF:-1 group-title=\"").append(g).append("\"");
-            if (c.lang != null && !c.lang.isEmpty())
-                sb.append(" tvg-language=\"").append(c.lang.replace("\"", "'")).append("\"");
-            if (c.country != null && !c.country.isEmpty())
-                sb.append(" tvg-country=\"").append(c.country.replace("\"", "'")).append("\"");
-            if (c.logo != null && !c.logo.isEmpty())
-                sb.append(" tvg-logo=\"").append(c.logo.replace("\"", "'")).append("\"");
-            sb.append(",").append(n).append("\n");
-            sb.append(c.url).append("\n");
-        }
-        return sb.toString();
-    }
-
-    void savePlaylist(String rawText) {
-        // Escrita em fluxo: não monta a lista inteira numa String só quando
-        // ela já está em memória como canais (listas de centenas de MB).
-        try (BufferedWriter w = new BufferedWriter(new OutputStreamWriter(
-                openFileOutput("playlist.m3u", MODE_PRIVATE), "UTF-8"), 65536)) {
-            if (rawText != null && rawText.length() < 1024 && channels.isEmpty()) {
-                w.write(rawText);
-            } else {
-                w.write("#EXTM3U\n");
-                for (Ch c : channels) {
-                    String g = c.group == null ? "Sem grupo" : c.group.replace("\"", "'").replace("\n", " ");
-                    String n = c.name == null ? "Canal" : c.name.replace("\n", " ");
-                    w.write("#EXTINF:-1 group-title=\"" + g + "\"");
-                    if (c.lang != null && !c.lang.isEmpty()) w.write(" tvg-language=\"" + c.lang.replace("\"", "'") + "\"");
-                    if (c.country != null && !c.country.isEmpty()) w.write(" tvg-country=\"" + c.country.replace("\"", "'") + "\"");
-                    if (c.logo != null && !c.logo.isEmpty()) w.write(" tvg-logo=\"" + c.logo.replace("\"", "'") + "\"");
-                    w.write("," + n + "\n" + c.url + "\n");
+    /** Migração única: playlist.m3u/prefs + favoritos + health.tsv -> SQLite. */
+    void migrateLegacyAsync() {
+        boolean needPlaylist = !prefs.getBoolean("dbPlaylistMigrated", false);
+        boolean needMeta = !prefs.getBoolean("dbMetaMigrated", false);
+        if (needMeta) {
+            try {
+                db.beginTransaction();
+                SQLiteStatement st = db.compileStatement(
+                        "INSERT OR IGNORE INTO favorites(url) VALUES(?)");
+                for (String u : prefs.getStringSet("favs", new HashSet<>())) {
+                    st.clearBindings(); st.bindString(1, u); st.executeInsert();
                 }
-            }
-            log("Lista salva no aparelho (" + channels.size() + " canais, escrita em fluxo)");
-        } catch (Exception e) {
-            log("Salvar lista: ERRO " + e);
-        }
-    }
-
-    void loadSaved() {
-        try {
-            File f = new File(getFilesDir(), "playlist.m3u");
-            if (f.exists() && f.length() > 0) {
-                ParseResult r = parseStream(new FileInputStream(f), Charset.forName("UTF-8"), "Carregando lista salva");
-                channels = r.channels;
-                log("Lista salva carregada: " + channels.size() + " canais (" + r.bytes + " bytes)");
-            } else {
-                String old = prefs.getString("playlist", "");
-                if (!old.isEmpty()) {
-                    channels = parse(old).channels;
-                    savePlaylist(serializePlaylist());
-                    log("Lista antiga migrada do armazenamento anterior: " + channels.size() + " canais");
+                st.close();
+                File hf = new File(getFilesDir(), "health.tsv");
+                if (hf.exists()) {
+                    SQLiteStatement hs = db.compileStatement(
+                            "INSERT OR REPLACE INTO health(url,health,ts) VALUES(?,?,?)");
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                            new FileInputStream(hf), "UTF-8"), 65536)) {
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            String[] parts = line.split("\t", 3);
+                            if (parts.length == 3) {
+                                try {
+                                    hs.clearBindings();
+                                    hs.bindString(1, parts[2].trim());
+                                    hs.bindLong(2, Long.parseLong(parts[0]));
+                                    hs.bindLong(3, Long.parseLong(parts[1]));
+                                    hs.executeInsert();
+                                } catch (Exception ignored) {}
+                            }
+                        }
+                    }
+                    hs.close();
                 }
+                db.setTransactionSuccessful();
+            } catch (Exception e) {
+                log("Migração favoritos/saúde: ERRO " + e);
+            } finally {
+                try { db.endTransaction(); } catch (Exception ignored) {}
             }
-        } catch (Exception e) {
-            log("Carregar lista salva: ERRO " + e);
+            prefs.edit().putBoolean("dbMetaMigrated", true).apply();
         }
+        if (!needPlaylist) return;
+        if (totalChannels > 0) {
+            prefs.edit().putBoolean("dbPlaylistMigrated", true).apply();
+            return;
+        }
+        File f = new File(getFilesDir(), "playlist.m3u");
+        String old = prefs.getString("playlist", "");
+        if ((!f.exists() || f.length() == 0) && old.isEmpty()) {
+            prefs.edit().putBoolean("dbPlaylistMigrated", true).apply();
+            return;
+        }
+        setBusy(true, "Migrando tua lista salva pro banco novo…");
+        log("Migração: lista antiga encontrada, importando pro SQLite");
+        new Thread(() -> {
+            ImportSession session = new ImportSession(false);
+            try {
+                ParseResult r;
+                if (f.exists() && f.length() > 0) {
+                    r = parseStream(new FileInputStream(f), Charset.forName("UTF-8"),
+                            "Migrando lista salva", session);
+                } else {
+                    r = parseReader(new BufferedReader(new StringReader(old)), null, session);
+                }
+                session.finish();
+                prefs.edit().putBoolean("dbPlaylistMigrated", true)
+                        .remove("playlist").apply();
+                try {
+                    File bak = new File(getFilesDir(), "playlist.m3u.migrado");
+                    if (f.exists()) f.renameTo(bak);
+                } catch (Exception ignored) {}
+                log("Migração: " + session.parsed + " canais da lista antiga no SQLite ("
+                        + session.novos + " novos); total=" + totalChannels);
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    groupBarSignature = "";
+                    refresh();
+                    if (totalChannels > 0) show(pageChannels);
+                });
+            } catch (Exception e) {
+                session.finish();
+                log("Migração da lista antiga: ERRO " + e
+                        + " (parcial de " + session.parsed + " canais mantido)");
+                runOnUiThread(() -> { setBusy(false, null); refresh(); });
+            }
+        }).start();
     }
 
     // ---------- Lista de canais ----------
     void refresh() {
-        if (list == null) return;
-        String q = search == null ? "" : Ch.norm(search.getText().toString().trim());
-        shown.clear();
-        for (Ch c : channels) {
-            if (!group.equals("Todos") && !c.group.equals(group)) continue;
-            if (brOnly && !c.isBrazilPortuguese()) continue;
-            if (favOnly && !favs.contains(c.url)) continue;
-            if (signalOnly && c.health != 1) continue;
-            if (!q.isEmpty()) {
-                if (c.searchKey.isEmpty()) c.refreshKey();
-                if (!c.searchKey.contains(q)) continue;
-            }
-            shown.add(c);
-        }
-        if (removeBadBtn != null) {
-            int bad = 0;
-            for (Ch c : channels) if (c.health == 2 && !favs.contains(c.url)) bad++;
-            removeBadBtn.setText("🗑 Sem sinal (" + bad + ")");
-        }
-        channelsHeader.setText(channels.isEmpty() ? "Canais"
-                : "Canais (" + shown.size() + (shown.size() != channels.size() ? " de " + channels.size() : "") + ")");
-        boolean empty = shown.isEmpty();
+        if (list == null || db == null) return;
+        totalChannels = dbCount("SELECT COUNT(*) FROM channels", null);
+        Where w = currentWhere();
+        shownTotal = dbCount("SELECT COUNT(*) FROM channels c WHERE " + w.sql, w.arr());
+        pageCache.clear();
+        if (removeBadBtn != null)
+            removeBadBtn.setText("🗑 Sem sinal (" + noSignalCount(false) + ")");
+        channelsHeader.setText(totalChannels == 0 ? "Canais"
+                : "Canais (" + shownTotal + (shownTotal != totalChannels ? " de " + totalChannels : "") + ")");
+        boolean empty = shownTotal == 0;
         emptyBox.setVisibility(empty ? View.VISIBLE : View.GONE);
         list.setVisibility(empty ? View.GONE : View.VISIBLE);
         if (empty) {
-            if (channels.isEmpty()) {
+            if (totalChannels == 0) {
                 emptyText.setText("Nenhum canal por aqui ainda.\nAdiciona tua lista M3U pra começar a assistir.");
                 emptyBtn.setVisibility(View.VISIBLE);
             } else if (favOnly) {
-                emptyText.setText("Nenhum favorito ainda ⭐\nToque longo num canal pra favoritar.");
+                emptyText.setText("Nenhum favorito ainda ⭐\nToque na estrela de um canal pra favoritar.");
                 emptyBtn.setVisibility(View.GONE);
             } else if (signalOnly) {
                 emptyText.setText("Nenhum canal confirmado com sinal ainda 📡\n"
@@ -1882,11 +2128,12 @@ public class MainActivity extends Activity {
         }
         if (channelAdapter == null) {
             channelAdapter = new BaseAdapter() {
-                public int getCount() { return shown.size(); }
-                public Object getItem(int p) { return shown.get(p); }
+                public int getCount() { return (int) Math.min(shownTotal, Integer.MAX_VALUE); }
+                public Object getItem(int p) { return pageItem(p); }
                 public long getItemId(int p) { return p; }
                 public View getView(int p, View v, ViewGroup parent) {
-                    Ch c = shown.get(p);
+                    Ch c = pageItem(p);
+                    if (c == null) c = new Ch("…", "", "");
                     LinearLayout row;
                     Object[] h;
                     if (v instanceof LinearLayout && v.getTag() instanceof Object[]) {
@@ -1949,8 +2196,8 @@ public class MainActivity extends Activity {
                     TextView letter = (TextView) h[5];
                     CheckBox check = (CheckBox) h[6];
                     check.setVisibility(selectMode ? View.VISIBLE : View.GONE);
-                    check.setChecked(selectedUrls.contains(c.url));
-                    row.setBackground(rounded(selectMode && selectedUrls.contains(c.url) ? SURFACE2 : SURFACE, 18));
+                    check.setChecked(isSelected(c.url));
+                    row.setBackground(rounded(selectMode && isSelected(c.url) ? SURFACE2 : SURFACE, 18));
                     n.setText(c.name);
                     String meta = c.group;
                     if (!c.lang.isEmpty()) meta += "  •  " + c.lang;
@@ -1966,14 +2213,13 @@ public class MainActivity extends Activity {
                         badge.setText("○ sinal não testado");
                         badge.setTextColor(MUTED);
                     }
-                    boolean fav = favs.contains(c.url);
-                    star.setText(fav ? "★" : "☆");
-                    star.setTextColor(fav ? WARN : MUTED);
+                    star.setText(c.fav ? "★" : "☆");
+                    star.setTextColor(c.fav ? WARN : MUTED);
+                    final Ch fc = c;
                     star.setOnClickListener(x -> {
-                        if (favs.contains(c.url)) favs.remove(c.url); else favs.add(c.url);
-                        prefs.edit().putStringSet("favs", favs).apply();
-                        toast(favs.contains(c.url) ? "⭐ Favoritado: " + c.name : "Removido dos favoritos");
-                        log("Favorito " + (favs.contains(c.url) ? "adicionado" : "removido") + ": " + c.name);
+                        toggleFav(fc);
+                        toast(fc.fav ? "⭐ Favoritado: " + fc.name : "Removido dos favoritos");
+                        log("Favorito " + (fc.fav ? "adicionado" : "removido") + ": " + fc.name);
                         refresh();
                     });
                     String initial = c.name == null || c.name.trim().isEmpty()
@@ -2025,28 +2271,35 @@ public class MainActivity extends Activity {
         });
     }
 
+
     void rebuildGroupBarIfNeeded() {
-        // Com lista gigante (11 mil canais, ~200 grupos), remontar centenas de botões
-        // a cada tecla da busca trava a tela. Só remonta quando os grupos mudam,
-        // e limita aos 40 grupos com mais canais (+ o grupo selecionado).
-        Map<String, Integer> counts = new HashMap<>();
-        for (Ch c : channels) counts.merge(c.group, 1, Integer::sum);
-        String signature = channels.size() + "|" + counts.size() + "|" + group;
+        long totalGroups = dbCount("SELECT COUNT(DISTINCT grp) FROM channels", null);
+        String signature = totalChannels + "|" + totalGroups + "|" + group;
         if (signature.equals(groupBarSignature)) return;
         groupBarSignature = signature;
-        List<Map.Entry<String, Integer>> sorted = new ArrayList<>(counts.entrySet());
-        sorted.sort((a, b) -> b.getValue() - a.getValue());
-        List<String> all = new ArrayList<>();
-        all.add("Todos");
-        for (Map.Entry<String, Integer> e : sorted) {
-            if (all.size() > 40) break;
-            all.add(e.getKey());
+        List<String[]> rows = new ArrayList<>();
+        try (Cursor cur = db.rawQuery(
+                "SELECT COALESCE(grp,'Sem grupo'), COUNT(*) n FROM channels GROUP BY grp ORDER BY n DESC LIMIT 41", null)) {
+            while (cur.moveToNext())
+                rows.add(new String[]{cur.getString(0), String.valueOf(cur.getLong(1))});
+        } catch (Exception e) { log("Banco: erro nos grupos: " + e); }
+        List<String[]> shownGroups = new ArrayList<>();
+        shownGroups.add(new String[]{"Todos", ""});
+        boolean hasSelected = group.equals("Todos");
+        for (String[] r : rows) {
+            if (shownGroups.size() > 40) break;
+            shownGroups.add(r);
+            if (r[0].equals(group)) hasSelected = true;
         }
-        if (!group.equals("Todos") && !all.contains(group)) all.add(group);
+        if (!hasSelected) {
+            long n = dbCount("SELECT COUNT(*) FROM channels WHERE grp=?", new String[]{group});
+            shownGroups.add(new String[]{group, String.valueOf(n)});
+        }
         groupBar.removeAllViews();
-        for (String gname : all) {
-            Integer n = counts.get(gname);
-            String label = gname.equals("Todos") ? "Todos" : gname + (n == null ? "" : " (" + n + ")");
+        for (String[] r : shownGroups) {
+            String gname = r[0];
+            String label = gname.equals("Todos") ? "Todos"
+                    : gname + (r[1].isEmpty() ? "" : " (" + r[1] + ")");
             Button b = btn(gname.equals(group) ? "● " + label : label, gname.equals(group));
             b.setBackground(rounded(gname.equals(group) ? ACCENT : SURFACE2, 999));
             b.setTextSize(13);
@@ -2057,63 +2310,38 @@ public class MainActivity extends Activity {
             b.setOnClickListener(v -> { group = chosen; groupBarSignature = ""; syncChips(); refresh(); });
             groupBar.addView(b, p);
         }
-        if (sorted.size() > 40) {
-            TextView more = tv("…e mais " + (sorted.size() - 40) + " grupos (usa a busca 🔎)", 14, MUTED);
+        if (totalGroups > 40) {
+            TextView more = tv("…e mais " + (totalGroups - 40) + " grupos (usa a busca 🔎)", 14, MUTED);
             groupBar.addView(more);
         }
     }
 
     void zap(int dir) {
-        List<Ch> base = shown.isEmpty() ? channels : shown;
-        if (base.isEmpty()) { toast("Nenhum canal na lista"); return; }
-        int idx = currentCh == null ? -1 : base.indexOf(currentCh);
-        int next = idx < 0 ? 0 : (idx + dir + base.size()) % base.size();
-        play(base.get(next));
+        if (shownTotal == 0) { toast("Nenhum canal na lista"); return; }
+        int next = currentPos < 0 ? 0
+                : (int) ((currentPos + dir + shownTotal) % shownTotal);
+        Ch c = pageItem(next);
+        if (c != null) play(c, next);
     }
 
     void markHealth(Ch c, int health) {
-        if (c == null) return;
+        if (c == null || c.url == null || c.url.isEmpty()) return;
         boolean changed = c.health != health;
         c.health = health;
         c.healthTs = System.currentTimeMillis();
-        saveHealth();
-        if (changed && channelAdapter != null) runOnUiThread(() -> channelAdapter.notifyDataSetChanged());
+        ContentValues v = new ContentValues();
+        v.put("url", c.url); v.put("health", health); v.put("ts", c.healthTs);
+        db.insertWithOnConflict("health", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+        if (changed && channelAdapter != null)
+            runOnUiThread(() -> { pageCache.clear(); channelAdapter.notifyDataSetChanged(); });
     }
 
-    void saveHealth() {
-        StringBuilder sb = new StringBuilder();
-        for (Ch c : channels) if (c.health != 0)
-            sb.append(c.health).append("\t").append(c.healthTs).append("\t").append(c.url).append("\n");
-        try (FileOutputStream out = openFileOutput("health.tsv", MODE_PRIVATE)) {
-            out.write(sb.toString().getBytes("UTF-8"));
-        } catch (Exception e) { log("Saúde: erro ao salvar " + e); }
-    }
+    void play(Ch c) { play(c, -1); }
 
-    void loadHealth() {
-        try {
-            File f = new File(getFilesDir(), "health.tsv");
-            if (!f.exists()) return;
-            Map<String, long[]> map = new HashMap<>();
-            String text = new String(readBytes(new FileInputStream(f), 20 * 1024 * 1024), "UTF-8");
-            for (String line : text.split("\n")) {
-                String[] parts = line.split("\t", 3);
-                if (parts.length == 3) {
-                    try { map.put(parts[2].trim(), new long[]{Long.parseLong(parts[0]), Long.parseLong(parts[1])}); }
-                    catch (Exception e) {}
-                }
-            }
-            int applied = 0;
-            for (Ch c : channels) {
-                long[] h = map.get(c.url.trim());
-                if (h != null) { c.health = (int) h[0]; c.healthTs = h[1]; applied++; }
-            }
-            if (applied > 0) log("Saúde: " + applied + " canais com sinal conhecido de antes");
-        } catch (Exception e) { log("Saúde: erro ao carregar " + e); }
-    }
-
-    void play(Ch c) {
+    void play(Ch c, int pos) {
         show(pagePlayer);
         currentCh = c;
+        currentPos = pos;
         retryCount = 0;
         if (retryTask != null) handler.removeCallbacks(retryTask);
         nowPlaying.setText("▶ " + c.name);
@@ -2178,10 +2406,12 @@ public class MainActivity extends Activity {
 
     void toast(String t) { Toast.makeText(this, t, Toast.LENGTH_LONG).show(); }
 
+
     @Override protected void onActivityResult(int rq, int rc, Intent d) {
         super.onActivityResult(rq, rc, d);
         if (rq == reqFile && rc == RESULT_OK && d != null) {
             setBusy(true, "Lendo o arquivo…");
+            final ImportSession session = newImportSession();
             new Thread(() -> {
                 try {
                     InputStream in = getContentResolver().openInputStream(d.getData());
@@ -2192,28 +2422,34 @@ public class MainActivity extends Activity {
                     ParseResult r;
                     if (isZipMagic(magic)) {
                         log("Arquivo: ZIP detectado, importando todas as .m3u/.m3u8 de dentro");
-                        r = parseZip(pb, "Lendo o ZIP");
+                        r = parseZip(pb, "Lendo o ZIP", session);
                     } else {
-                        r = parseStream(pb, Charset.forName("UTF-8"), "Lendo o arquivo");
+                        r = parseStream(pb, Charset.forName("UTF-8"), "Lendo o arquivo", session);
                         if (r.hlsStream && r.extinf == 0) {
                             log("Arquivo: .m3u8 é stream HLS único (variantes=" + r.hlsVariants
                                     + ", segmentos=" + r.hlsSegments + ") sem endereço tocável — nada importado");
-                            r.channels.clear();
                             r.firstContent = "stream HLS único (.m3u8 de um canal só, sem link) — cola o link dele no campo de link";
                         }
                     }
                     log("Arquivo: " + r.bytes + " bytes lidos em fluxo");
                     logParse("arquivo", r, r.firstContent);
-                    runOnUiThread(() -> { setBusy(false, null); applyImport(r, r.firstContent, "arquivo"); });
-                } catch (OutOfMemoryError e) {
-                    log("Arquivo: ERRO memória insuficiente pra lista desse tamanho");
-                    runOnUiThread(() -> { setBusy(false, null);
-                        setInsertStatus("Arquivo grande demais pra memória do aparelho 😢\nDivide a lista em partes menores e importa uma de cada vez (elas somam).", ERR); });
+                    session.finish();
+                    final ParseResult fr = r;
+                    runOnUiThread(() -> { setBusy(false, null); finishImport(fr, session, fr.firstContent, "arquivo", false); });
+                } catch (ImportCancelled e) {
+                    session.finish();
+                    log("Arquivo: importação cancelada; parcial mantido (" + session.parsed + " canais)");
+                    runOnUiThread(() -> { setBusy(false, null); finishImport(new ParseResult(), session, "", "arquivo", true); });
                 } catch (Exception e) {
-                    log("Arquivo: ERRO " + e);
+                    session.finish();
+                    log("Arquivo: ERRO " + e
+                            + (session.parsed > 0 ? " (parcial de " + session.parsed + " canais mantido)" : ""));
                     runOnUiThread(() -> {
                         setBusy(false, null);
-                        setInsertStatus("Não consegui abrir o arquivo 😢\nMotivo: " + e.getMessage(), ERR);
+                        refresh();
+                        setInsertStatus("Não consegui abrir o arquivo inteiro 😢\nMotivo: " + e.getMessage()
+                                + (session.parsed > 0
+                                    ? "\n✅ " + session.novos + " canais novos já ficaram salvos." : ""), ERR);
                     });
                 }
             }).start();

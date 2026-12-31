@@ -39,3 +39,11 @@ vez para `libs/`, que fica fora do repositório).
 - Exportar .m3u (todos/tela/favoritos/Brasil/com sinal) pela folha de compartilhamento.
 - Botão 🔄 de atualização sempre visível no topo; rótulos da navegação inferior sem corte.
 - Sem varredura geral: teste de sinal só nos canais da tela.
+
+## v1.9 (31/12/2026)
+- Biblioteca de canais no SQLite (framework Android): importação em fluxo
+  gravando em lotes transacionais com dedupe por URL; lista paginada por
+  consultas SQL (busca/grupo/Brasil/favoritos/saúde), sem carregar a lista
+  inteira na memória. Favoritos e saúde em tabelas próprias.
+- Importação cancelável com parcial preservado; migração única da lista
+  antiga (playlist.m3u), favoritos e health.tsv para o banco.

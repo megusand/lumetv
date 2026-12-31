@@ -1,1 +1,1 @@
-{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Legenda com PlayerView oficial e faixa ligada sozinha, apagar tudo/selecao em lote, exportar .m3u, botao de atualizacao no topo.", "versionCode": 9, "versionName": "1.8"}
+{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Corrige crash da v1.8 na abertura (PlayerView removido), legenda sobre o video e registro de crash nos Logs.", "versionCode": 10, "versionName": "1.8.1"}

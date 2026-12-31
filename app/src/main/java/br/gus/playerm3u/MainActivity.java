@@ -25,17 +25,16 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.SubtitleView;
-import androidx.media3.ui.PlayerView;
 
 /**
- * LumeTV v1.8 — player M3U pessoal, foco em legenda.
+ * LumeTV v1.8.1 — player M3U pessoal, foco em legenda.
  * Redesign: navy profundo + lima, cards com logo, saúde do canal visível.
  * Sem lista embutida: os links são do usuário e ficam só no aparelho.
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "1.8";
-    static final int VERSION_CODE = 9;
+    static final String VERSION = "1.8.1";
+    static final int VERSION_CODE = 10;
 
     // Paleta v1.6: navy profundo + lima (inspiração: apps de TV polidos,
     // sem copiar marca/asset de ninguém). Lima só no que importa: ação,
@@ -111,7 +110,6 @@ public class MainActivity extends Activity {
     Button headerUpdateBtn, emptyBtn, favBtn, brBtn, allBtn, signalBtn, testBtn, fetchBtn, resumeBtn, retryBtn, replaceBtn, playPauseBtn, updateBtn, removeBadBtn;
     CheckBox autoRemoveBox;
     SubtitleView subtitleView;
-    PlayerView playerView;
     long lastCueLog = 0; int cueEvents = 0; int emptyCueEvents = 0; int cueSamplesLogged = 0;
     String lastTrackLogSig = "";
     boolean selectMode = false;
@@ -207,12 +205,37 @@ public class MainActivity extends Activity {
         return u.replaceAll("(?i)(username|password|pass|token|auth)=[^&\\s]*", "$1=•••");
     }
 
+
+    void installCrashHandler() {
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                StringWriter sw = new StringWriter();
+                e.printStackTrace(new PrintWriter(sw));
+                String trace = "v" + VERSION + " thread=" + t.getName() + "\n" + sw;
+                if (trace.length() > 8000) trace = trace.substring(0, 8000);
+                getSharedPreferences("p", 0).edit().putString("lastCrash", trace).commit();
+                try (FileOutputStream fos = openFileOutput("crash.txt", MODE_PRIVATE)) {
+                    fos.write(trace.getBytes("UTF-8"));
+                }
+            } catch (Exception ignored) {}
+            if (prev != null) prev.uncaughtException(t, e);
+        });
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("p", 0);
+        installCrashHandler();
         favs = new HashSet<>(prefs.getStringSet("favs", new HashSet<>()));
         capSize = prefs.getFloat("capSize", 22);
         logBuf.append(prefs.getString("logs", ""));
+        String prevCrash = prefs.getString("lastCrash", "");
+        if (!prevCrash.isEmpty()) {
+            prefs.edit().remove("lastCrash").apply();
+            // log() ainda sem logView: grava direto no buffer+prefs
+            log("CRASH anterior registrado:\n" + prevCrash);
+        }
 
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -320,26 +343,23 @@ public class MainActivity extends Activity {
 
         videoFrame = new FrameLayout(this);
         videoFrame.setBackground(rounded(Color.BLACK, 16));
-        // PlayerView oficial do Media3: ele mesmo empilha vídeo + SubtitleView
-        // no tamanho certo (a SurfaceView manual podia ficar por cima da legenda).
-        playerView = new PlayerView(this);
-        playerView.setUseController(false);
-        playerView.setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
-        playerView.setShutterBackgroundColor(Color.BLACK);
-        videoFrame.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
-        subtitleView = playerView.getSubtitleView();
-        if (subtitleView != null) {
-            subtitleView.setApplyEmbeddedStyles(false);
-            subtitleView.setApplyEmbeddedFontSizes(false);
-            CaptionStyleCompat style = new CaptionStyleCompat(Color.WHITE,
-                    Color.argb(200, 0, 0, 0), Color.TRANSPARENT,
-                    CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, Typeface.DEFAULT_BOLD);
-            subtitleView.setStyle(style);
-            subtitleView.setFractionalTextSize(Math.max(0.035f, capSize / 420f), false);
-            subtitleView.setBottomPaddingFraction(0.08f);
-            subtitleView.setVisibility(View.VISIBLE);
-            subtitleView.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
-        }
+        // v1.8.1: PlayerView REMOVIDO — ele puxa androidx.core/recyclerview,
+        // que o build manual não inclui, e o app crashava na abertura.
+        // SurfaceView + SubtitleView por cima (adicionada DEPOIS = z-order
+        // acima), com bringToFront em cada cue.
+        videoSurface = new SurfaceView(this);
+        videoFrame.addView(videoSurface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        subtitleView = new SubtitleView(this);
+        subtitleView.setApplyEmbeddedStyles(false);
+        subtitleView.setApplyEmbeddedFontSizes(false);
+        CaptionStyleCompat style = new CaptionStyleCompat(Color.WHITE,
+                Color.argb(200, 0, 0, 0), Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, Typeface.DEFAULT_BOLD);
+        subtitleView.setStyle(style);
+        subtitleView.setFractionalTextSize(Math.max(0.035f, capSize / 420f), false);
+        subtitleView.setBottomPaddingFraction(0.08f);
+        subtitleView.setVisibility(View.VISIBLE);
+        videoFrame.addView(subtitleView, new FrameLayout.LayoutParams(-1, -1));
         caption = tv("", capSize, TEXT);
         caption.setGravity(Gravity.CENTER);
         caption.setTypeface(null, Typeface.BOLD);
@@ -422,7 +442,7 @@ public class MainActivity extends Activity {
         player = new ExoPlayer.Builder(this)
                 .setTrackSelector(selector)
                 .build();
-        if (playerView != null) playerView.setPlayer(player);
+        if (videoSurface != null) player.setVideoSurfaceView(videoSurface);
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_BUFFERING) {
@@ -574,7 +594,12 @@ public class MainActivity extends Activity {
             float ratio = (float) videoW / videoH;
             int w = fw, h = Math.round(fw / ratio);
             if (h > fh) { h = fh; w = Math.round(fh * ratio); }
-            // PlayerView (RESIZE_MODE_FIT) cuida da proporção sozinho.
+            if (videoSurface != null) {
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
+                videoSurface.setLayoutParams(lp);
+            }
+            if (subtitleView != null) subtitleView.bringToFront();
+            if (caption != null) caption.bringToFront();
         });
     }
 

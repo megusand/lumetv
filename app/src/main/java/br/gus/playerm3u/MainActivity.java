@@ -34,14 +34,14 @@ import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.SubtitleView;
 
 /**
- * LumeTV v3.1 — player M3U pessoal, foco em legenda.
+ * LumeTV v3.2 — player M3U pessoal, foco em legenda.
  * Redesign: navy profundo + lima, cards com logo, saúde do canal visível.
  * Sem lista embutida: os links são do usuário e ficam só no aparelho.
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.1";
-    static final int VERSION_CODE = 15;
+    static final String VERSION = "3.2";
+    static final int VERSION_CODE = 16;
 
     // Paleta v1.6: navy profundo + lima (inspiração: apps de TV polidos,
     // sem copiar marca/asset de ninguém). Lima só no que importa: ação,
@@ -420,8 +420,13 @@ public class MainActivity extends Activity {
     Button tabPlayer, tabChannels, tabInsert, tabLogs;
     ListView list;
     EditText search, urlIn, pasteIn;
-    TextView status, nowPlaying, caption, insertStatus, channelsHeader, emptyText, logView;
-    Button headerUpdateBtn, emptyBtn, favBtn, brBtn, allBtn, signalBtn, testBtn, fetchBtn, resumeBtn, retryBtn, replaceBtn, playPauseBtn, updateBtn, removeBadBtn;
+    TextView status, nowPlaying, caption, insertStatus, channelsHeader, channelsSub, emptyText, logView;
+    Button headerUpdateBtn, emptyBtn, favBtn, brBtn, allBtn, signalBtn, testBtn, fetchBtn, resumeBtn, retryBtn, replaceBtn, updateBtn, removeBadBtn;
+    ImageButton playPauseBtn, prevBtn, nextBtn, favPlayerBtn;
+    FrameLayout overlayControls; LinearLayout overlayTop, overlayBottom, overlayCenter;
+    boolean controlsVisible = true, inPip = false;
+    final Runnable hideControlsTask = () -> setControlsVisible(false);
+    final Runnable hideStatusTask = () -> { if (status != null) status.setVisibility(View.GONE); };
     CheckBox autoRemoveBox;
     CheckBox nameFilterBox;
     Button nameSourceBtn, pickNamesBtn, cleanGradeBtn;
@@ -431,7 +436,8 @@ public class MainActivity extends Activity {
     String seriesKey = null, seriesName = null;
     Button typeAllBtn, typeLiveBtn, typeVodBtn, typeMovieBtn, typeSeriesBtn, seriesBackBtn;
     LinearLayout headerBar, tabsBar, playerRow, playerRow2, seekRow;
-    Button fsBtn, pipBtn, qualityBtn, subMenuBtn, liveCapBtn, fsExitBtn;
+    ImageButton fsBtn, pipBtn, qualityBtn, subMenuBtn, liveCapBtn;
+    Button fsExitBtn;
     SeekBar seekBar; TextView timeCur, timeLeft; boolean seeking = false;
     boolean fullscreen = false;
     static class SubCue { long start, end; String text; }
@@ -597,7 +603,7 @@ public class MainActivity extends Activity {
         header.addView(ver);
         View spacer = new View(this);
         header.addView(spacer, lpW(0, 1, 1));
-        headerUpdateBtn = btn("🔄", false);
+        headerUpdateBtn = btn("↻", false);
         headerUpdateBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 17);
         headerUpdateBtn.setPadding(dp(10), dp(2), dp(10), dp(2));
         headerUpdateBtn.setContentDescription("Procurar atualizações");
@@ -617,10 +623,10 @@ public class MainActivity extends Activity {
         LinearLayout tabs = new LinearLayout(this);
         tabsBar = tabs;
         tabs.setPadding(0, dp(4), 0, dp(2));
-        tabPlayer = btn("▶ Assistir", false);
-        tabChannels = btn("▦ Canais", false);
-        tabInsert = btn("＋ Lista", false);
-        tabLogs = btn("☰ Logs", false);
+        tabPlayer = btn("Assistir", false);
+        tabChannels = btn("Biblioteca", false);
+        tabInsert = btn("Lista", false);
+        tabLogs = btn("Logs", false);
         Button[] allTabs = {tabPlayer, tabChannels, tabInsert, tabLogs};
         for (int i = 0; i < allTabs.length; i++) {
             allTabs[i].setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 12); allTabs[i].setEllipsize(null);
@@ -675,7 +681,7 @@ public class MainActivity extends Activity {
         nowPlaying.setSingleLine(true);
         nowPlaying.setEllipsize(TextUtils.TruncateAt.END);
         nowPlaying.setTypeface(null, Typeface.BOLD);
-        pagePlayer.addView(nowPlaying);
+        // título vive no overlay do vídeo (v3.2)
 
         String lastName = prefs.getString("lastName", "");
         String lastUrl = prefs.getString("lastUrl", "");
@@ -713,10 +719,8 @@ public class MainActivity extends Activity {
 
         videoFrame = new FrameLayout(this);
         videoFrame.setBackground(rounded(Color.BLACK, 16));
-        // v1.8.1: PlayerView REMOVIDO — ele puxa androidx.core/recyclerview,
-        // que o build manual não inclui, e o app crashava na abertura.
-        // SurfaceView + SubtitleView por cima (adicionada DEPOIS = z-order
-        // acima), com bringToFront em cada cue.
+        videoFrame.setClipToOutline(true);
+        // SurfaceView + SubtitleView por cima (PlayerView puxa AndroidX ausente)
         videoSurface = new SurfaceView(this);
         videoFrame.addView(videoSurface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         subtitleView = new SubtitleView(this);
@@ -727,8 +731,7 @@ public class MainActivity extends Activity {
                 CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, Typeface.DEFAULT_BOLD);
         subtitleView.setStyle(style);
         subtitleView.setFractionalTextSize(Math.max(0.035f, capSize / 420f), false);
-        subtitleView.setBottomPaddingFraction(0.08f);
-        subtitleView.setVisibility(View.VISIBLE);
+        subtitleView.setBottomPaddingFraction(0.14f);
         videoFrame.addView(subtitleView, new FrameLayout.LayoutParams(-1, -1));
         caption = tv("", capSize, TEXT);
         caption.setGravity(Gravity.CENTER);
@@ -738,31 +741,162 @@ public class MainActivity extends Activity {
         caption.setPadding(dp(10), dp(5), dp(10), dp(5));
         caption.setVisibility(View.GONE);
         FrameLayout.LayoutParams capLp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        capLp.bottomMargin = dp(8); capLp.leftMargin = dp(8); capLp.rightMargin = dp(8);
+        capLp.bottomMargin = dp(76); capLp.leftMargin = dp(12); capLp.rightMargin = dp(12);
         videoFrame.addView(caption, capLp);
-        LinearLayout overlay = new LinearLayout(this);
-        overlay.setOrientation(LinearLayout.VERTICAL);
-        overlay.setBackgroundColor(Color.argb(150, 5, 10, 20));
-        overlay.setPadding(dp(14), dp(8), dp(14), dp(8));
-        playerTitle = tv("Nenhum canal", 16, TEXT);
+
+        // ---- v3.2: controles DENTRO do vídeo, como streaming de verdade ----
+        overlayControls = new FrameLayout(this);
+        // gradiente topo/baixo pra legibilidade sobre qualquer cena
+        View shade = new View(this);
+        GradientDrawable grad = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.argb(190,0,0,0), Color.TRANSPARENT,
+                          Color.TRANSPARENT, Color.argb(210,0,0,0)});
+        grad.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        shade.setBackground(grad);
+        overlayControls.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+
+        overlayTop = new LinearLayout(this);
+        overlayTop.setOrientation(LinearLayout.VERTICAL);
+        overlayTop.setPadding(dp(16), dp(12), dp(16), dp(8));
+        playerTitle = tv("Nenhum canal", 18, TEXT);
         playerTitle.setTypeface(null, Typeface.BOLD);
         playerTitle.setSingleLine(true);
         playerTitle.setEllipsize(TextUtils.TruncateAt.END);
-        playerMeta = tv("", 12, ACCENT_SOFT);
+        playerTitle.setPadding(0,0,0,0);
+        playerMeta = tv("", 13, ACCENT_SOFT);
         playerMeta.setSingleLine(true);
-        overlay.addView(playerTitle);
-        overlay.addView(playerMeta);
-        videoFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-        fsExitBtn = btn("⛶ Sair da tela cheia", true);
+        playerMeta.setEllipsize(TextUtils.TruncateAt.END);
+        playerMeta.setPadding(0, dp(2), 0, 0);
+        overlayTop.addView(playerTitle);
+        overlayTop.addView(playerMeta);
+        overlayControls.addView(overlayTop,
+                new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        // centro: anterior/-10s, play-pause grande, próximo/+10s
+        overlayCenter = new LinearLayout(this);
+        overlayCenter.setGravity(Gravity.CENTER);
+        prevBtn = iconBtn(R.drawable.ic_prev, "Canal anterior", 52, false);
+        playPauseBtn = iconBtn(R.drawable.ic_play, "Tocar ou pausar", 72, true);
+        nextBtn = iconBtn(R.drawable.ic_next, "Próximo canal", 52, false);
+        prevBtn.setOnClickListener(v -> { pokeControls();
+            if (currentCh != null && currentCh.type != TYPE_LIVE) { seekBy(-10000); toast("−10s"); }
+            else zap(-1); });
+        nextBtn.setOnClickListener(v -> { pokeControls();
+            if (currentCh != null && currentCh.type != TYPE_LIVE) { seekBy(10000); toast("+10s"); }
+            else zap(1); });
+        playPauseBtn.setOnClickListener(v -> {
+            if (player == null || currentCh == null) { toast("Escolhe um canal na Biblioteca"); return; }
+            if (player.isPlaying()) player.pause(); else player.play();
+            pokeControls();
+        });
+        LinearLayout.LayoutParams cLp = lp(dp(56), dp(56)); cLp.rightMargin = dp(28);
+        overlayCenter.addView(prevBtn, cLp);
+        LinearLayout.LayoutParams pLp = lp(dp(76), dp(76)); pLp.rightMargin = dp(28);
+        overlayCenter.addView(playPauseBtn, pLp);
+        overlayCenter.addView(nextBtn, lp(dp(56), dp(56)));
+        overlayControls.addView(overlayCenter,
+                new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+
+        // status mínimo: pílula sobre o vídeo, some sozinha
+        status = tv("", 13, TEXT);
+        status.setGravity(Gravity.CENTER);
+        status.setSingleLine(true);
+        status.setEllipsize(TextUtils.TruncateAt.END);
+        status.setBackground(rounded(Color.argb(190, 5, 10, 20), 999));
+        status.setPadding(dp(14), dp(6), dp(14), dp(6));
+        status.setVisibility(View.GONE);
+        FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        stLp.bottomMargin = dp(118);
+        overlayControls.addView(status, stLp);
+
+        retryBtn = btn("Tentar de novo", true);
+        retryBtn.setVisibility(View.GONE);
+        retryBtn.setOnClickListener(v -> { if (currentCh != null) { retryCount = 0; startPlayback(); } });
+        FrameLayout.LayoutParams rtLp = new FrameLayout.LayoutParams(-2, dp(48),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        rtLp.bottomMargin = dp(150);
+        overlayControls.addView(retryBtn, rtLp);
+
+        // baixo: seek (VOD) + fileira de ícones
+        overlayBottom = new LinearLayout(this);
+        overlayBottom.setOrientation(LinearLayout.VERTICAL);
+        overlayBottom.setPadding(dp(14), dp(6), dp(14), dp(10));
+        seekRow = new LinearLayout(this);
+        seekRow.setGravity(Gravity.CENTER_VERTICAL);
+        timeCur = tv("0:00", 12, TEXT); timeCur.setSingleLine(true); timeCur.setPadding(0,0,dp(6),0);
+        timeLeft = tv("-0:00", 12, TEXT); timeLeft.setSingleLine(true); timeLeft.setPadding(dp(6),0,0,0);
+        seekBar = new SeekBar(this);
+        seekBar.setMax(1000);
+        seekBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        seekBar.setThumbTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar sb, int prog, boolean fromUser) {
+                pokeControls();
+                if (fromUser && player != null && player.getDuration() > 0)
+                    timeCur.setText(fmtTime(player.getDuration() * prog / 1000));
+            }
+            public void onStartTrackingTouch(SeekBar sb) { seeking = true; pokeControls(); }
+            public void onStopTrackingTouch(SeekBar sb) {
+                seeking = false;
+                if (player != null && player.getDuration() > 0) {
+                    player.seekTo(player.getDuration() * sb.getProgress() / 1000);
+                    saveProgress(true);
+                }
+                pokeControls();
+            }
+        });
+        seekRow.addView(timeCur);
+        seekRow.addView(seekBar, lpW(0, -2, 1));
+        seekRow.addView(timeLeft);
+        seekRow.setVisibility(View.GONE);
+        overlayBottom.addView(seekRow);
+
+        LinearLayout iconRow = new LinearLayout(this);
+        iconRow.setGravity(Gravity.CENTER_VERTICAL);
+        favPlayerBtn = iconBtn(R.drawable.ic_star_outline, "Favoritar", 44, false);
+        qualityBtn = iconBtn(R.drawable.ic_quality, "Qualidade e fonte", 44, false);
+        subMenuBtn = iconBtn(R.drawable.ic_subtitles, "Legendas", 44, false);
+        liveCapBtn = iconBtn(R.drawable.ic_transcribe, "Transcrição", 44, false);
+        pipBtn = iconBtn(R.drawable.ic_pip, "Picture in picture", 44, false);
+        fsBtn = iconBtn(R.drawable.ic_fullscreen, "Tela cheia", 44, false);
+        favPlayerBtn.setOnClickListener(v -> { pokeControls();
+            if (currentCh == null) { toast("Toca algo primeiro"); return; }
+            toggleFav(currentCh); syncFavIcon();
+            toast(currentCh.fav ? "Favoritado" : "Removido dos favoritos"); refresh(); });
+        qualityBtn.setOnClickListener(v -> { pokeControls(); pickVariant(); });
+        subMenuBtn.setOnClickListener(v -> { pokeControls(); subtitleMenu(); });
+        liveCapBtn.setOnClickListener(v -> { pokeControls(); transcriptionDialog(); });
+        pipBtn.setOnClickListener(v -> enterPip());
+        fsBtn.setOnClickListener(v -> toggleFullscreen());
+        TextView liveBadge = tv("", 12, ON_ACCENT);
+        liveBadge.setTypeface(null, Typeface.BOLD);
+        liveBadge.setBackground(rounded(ACCENT, 999));
+        liveBadge.setPadding(dp(10), dp(3), dp(10), dp(3));
+        liveBadge.setText("AO VIVO");
+        liveBadge.setVisibility(View.GONE);
+        liveBadge.setTag("liveBadge");
+        iconRow.addView(liveBadge);
+        View sp = new View(this);
+        iconRow.addView(sp, lpW(0, 1, 1));
+        for (ImageButton b : new ImageButton[]{favPlayerBtn, qualityBtn, subMenuBtn,
+                liveCapBtn, pipBtn, fsBtn}) {
+            LinearLayout.LayoutParams bp = lp(dp(48), dp(48)); bp.leftMargin = dp(2);
+            iconRow.addView(b, bp);
+        }
+        playerRow = iconRow;
+        overlayBottom.addView(iconRow);
+        overlayControls.addView(overlayBottom,
+                new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        videoFrame.addView(overlayControls, new FrameLayout.LayoutParams(-1, -1));
+        fsExitBtn = btn("Sair da tela cheia", true);
         fsExitBtn.setVisibility(View.GONE);
         fsExitBtn.setOnClickListener(v -> toggleFullscreen());
-        FrameLayout.LayoutParams fsLp = new FrameLayout.LayoutParams(-2, dp(44),
-                Gravity.BOTTOM | Gravity.END);
-        fsLp.bottomMargin = dp(10); fsLp.rightMargin = dp(10);
-        videoFrame.addView(fsExitBtn, fsLp);
         if (subtitleView != null) subtitleView.bringToFront();
         caption.bringToFront();
-        fsExitBtn.bringToFront();
+        overlayControls.bringToFront();
+
         final GestureDetector gd = new GestureDetector(this,
                 new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent e) { return true; }
@@ -771,113 +905,96 @@ public class MainActivity extends Activity {
                 boolean left = e.getX() < videoFrame.getWidth() / 2f;
                 if (currentCh.type != TYPE_LIVE) {
                     seekBy(left ? -10000 : 10000);
-                    toast(left ? "⏪ −10s" : "⏩ +10s");
-                }
+                    toast(left ? "−10s" : "+10s");
+                } else zap(left ? -1 : 1);
+                pokeControls();
                 return true;
             }
             @Override public boolean onSingleTapConfirmed(MotionEvent e) {
-                if (player != null && player.getPlaybackState() != Player.STATE_IDLE) {
-                    if (player.isPlaying()) player.pause(); else player.play();
-                }
+                setControlsVisible(!controlsVisible);
+                if (controlsVisible) pokeControls();
                 return true;
             }
         });
         videoFrame.setOnTouchListener((v, e) -> gd.onTouchEvent(e));
         pagePlayer.addView(videoFrame, lpM(-1, 0, 6));
         ((LinearLayout.LayoutParams) videoFrame.getLayoutParams()).weight = 1;
+    }
 
-        LinearLayout row = new LinearLayout(this);
-        Button prev = btn("⏮", false), next = btn("⏭", false);
-        prev.setContentDescription("Canal anterior");
-        next.setContentDescription("Próximo canal");
-        prev.setOnClickListener(v -> zap(-1));
-        next.setOnClickListener(v -> zap(1));
-        playPauseBtn = btn("⏸", true);
-        playPauseBtn.setContentDescription("Pausar ou tocar");
-        Button cc = btn("💬 CC", true), am = btn("A−", false), ap = btn("A+", false), stop = btn("⏹", false);
-        cc.setContentDescription("Legenda"); am.setContentDescription("Diminuir legenda");
-        ap.setContentDescription("Aumentar legenda");
-        stop.setContentDescription("Parar");
-        playPauseBtn.setOnClickListener(v -> {
-            if (player == null) { toast("Toca um canal primeiro"); return; }
-            if (player.isPlaying()) player.pause(); else player.play();
-        });
-        cc.setOnClickListener(v -> subtitleMenu());
-        am.setOnClickListener(v -> { capSize = Math.max(14, capSize - 3); prefs.edit().putFloat("capSize", capSize).apply(); applyCaptionStyle(); });
-        ap.setOnClickListener(v -> { capSize = Math.min(42, capSize + 3); prefs.edit().putFloat("capSize", capSize).apply(); applyCaptionStyle(); });
-        stop.setOnClickListener(v -> stopPlayback(true));
-        Button[] ctrls = {prev, playPauseBtn, cc, am, ap, next, stop};
-        for (int i = 0; i < ctrls.length; i++) {
-            ctrls[i].setTextSize(15);
-            LinearLayout.LayoutParams cp = lpW(0, dp(50), 1);
-            if (i < ctrls.length - 1) cp.rightMargin = dp(5);
-            row.addView(ctrls[i], cp);
+    ImageButton iconBtn(int res, String desc, int sizeDp, boolean primary) {
+        ImageButton b = new ImageButton(this);
+        b.setImageResource(res);
+        b.setContentDescription(desc);
+        b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int pad = dp(primary ? 18 : 11);
+        b.setPadding(pad, pad, pad, pad);
+        b.setColorFilter(primary ? ON_ACCENT : Color.WHITE);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(primary ? ACCENT : Color.argb(90, 0, 0, 0));
+        b.setBackground(bg);
+        return b;
+    }
+
+    void setControlsVisible(boolean vis) {
+        controlsVisible = vis;
+        if (overlayControls == null) return;
+        overlayControls.animate().cancel();
+        if (vis) {
+            overlayControls.setVisibility(View.VISIBLE);
+            overlayControls.animate().alpha(1f).setDuration(180).start();
+        } else {
+            overlayControls.animate().alpha(0f).setDuration(250)
+                    .withEndAction(() -> {
+                        if (!controlsVisible) overlayControls.setVisibility(View.INVISIBLE);
+                    }).start();
         }
-        playerRow = row;
-        pagePlayer.addView(row, lpM(-1, -2, 6));
+    }
 
-        seekRow = new LinearLayout(this);
-        seekRow.setGravity(Gravity.CENTER_VERTICAL);
-        Button back10 = btn("⏪10", false); back10.setContentDescription("Voltar 10 segundos");
-        Button fwd10 = btn("10⏩", false); fwd10.setContentDescription("Avançar 10 segundos");
-        back10.setOnClickListener(v -> seekBy(-10000));
-        fwd10.setOnClickListener(v -> seekBy(10000));
-        timeCur = tv("0:00", 13, MUTED); timeCur.setSingleLine(true);
-        timeLeft = tv("-0:00", 13, MUTED); timeLeft.setSingleLine(true);
-        seekBar = new SeekBar(this);
-        seekBar.setMax(1000);
-        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar sb, int prog, boolean fromUser) {
-                if (fromUser && player != null && player.getDuration() > 0)
-                    timeCur.setText(fmtTime(player.getDuration() * prog / 1000));
-            }
-            public void onStartTrackingTouch(SeekBar sb) { seeking = true; }
-            public void onStopTrackingTouch(SeekBar sb) {
-                seeking = false;
-                if (player != null && player.getDuration() > 0) {
-                    player.seekTo(player.getDuration() * sb.getProgress() / 1000);
-                    saveProgress(true);
-                }
-            }
-        });
-        seekRow.addView(back10, lp(dp(64), dp(44)));
-        seekRow.addView(timeCur);
-        seekRow.addView(seekBar, lpW(0, -2, 1));
-        seekRow.addView(timeLeft);
-        seekRow.addView(fwd10, lp(dp(64), dp(44)));
-        seekRow.setVisibility(View.GONE);
-        pagePlayer.addView(seekRow, lpM(-1, -2, 4));
+    /** Mostra controles e agenda sumir em 3s se estiver tocando. */
+    void pokeControls() {
+        if (inPip) return;
+        setControlsVisible(true);
+        handler.removeCallbacks(hideControlsTask);
+        if (player != null && player.isPlaying())
+            handler.postDelayed(hideControlsTask, 3000);
+    }
 
-        playerRow2 = new LinearLayout(this);
-        fsBtn = btn("⛶ Tela cheia", false);
-        pipBtn = btn("🖼 PiP", false);
-        qualityBtn = btn("📶 Qualidade", false);
-        subMenuBtn = btn("💬 Legenda", false);
-        liveCapBtn = btn("🎙 Transcrição", false);
-        fsBtn.setOnClickListener(v -> toggleFullscreen());
-        pipBtn.setOnClickListener(v -> enterPip());
-        qualityBtn.setOnClickListener(v -> pickVariant());
-        subMenuBtn.setOnClickListener(v -> subtitleMenu());
-        liveCapBtn.setOnClickListener(v -> transcriptionDialog());
-        Button[] ctrls2 = {fsBtn, pipBtn, qualityBtn, subMenuBtn, liveCapBtn};
-        for (int i = 0; i < ctrls2.length; i++) {
-            ctrls2[i].setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
-            ctrls2[i].setEllipsize(null);
-            LinearLayout.LayoutParams cp = lp(-2, dp(46));
-            if (i < ctrls2.length - 1) cp.rightMargin = dp(6);
-            playerRow2.addView(ctrls2[i], cp);
+    void showStatus(String text, int color, boolean autoHide) {
+        if (status == null) return;
+        handler.removeCallbacks(hideStatusTask);
+        if (text == null || text.isEmpty()) { status.setVisibility(View.GONE); return; }
+        status.setText(text);
+        status.setTextColor(color);
+        status.setVisibility(View.VISIBLE);
+        status.bringToFront();
+        if (autoHide) handler.postDelayed(hideStatusTask, 3500);
+    }
+
+    void syncFavIcon() {
+        if (favPlayerBtn == null) return;
+        boolean fav = currentCh != null && currentCh.fav;
+        favPlayerBtn.setImageResource(fav ? R.drawable.ic_star : R.drawable.ic_star_outline);
+        favPlayerBtn.setColorFilter(fav ? WARN : Color.WHITE);
+    }
+
+    void syncPlayerMode() {
+        boolean vod = currentCh != null && currentCh.type != TYPE_LIVE;
+        if (prevBtn != null) {
+            prevBtn.setImageResource(vod ? R.drawable.ic_replay10 : R.drawable.ic_prev);
+            prevBtn.setContentDescription(vod ? "Voltar 10 segundos" : "Canal anterior");
         }
-        HorizontalScrollView playerRow2Scroll = new HorizontalScrollView(this);
-        playerRow2Scroll.setHorizontalScrollBarEnabled(false);
-        playerRow2Scroll.addView(playerRow2);
-        pagePlayer.addView(playerRow2Scroll, lpM(-1, -2, 4));
-
-        status = tv("", 14, MUTED);
-        pagePlayer.addView(status);
-        retryBtn = btn("↻ Tentar de novo", true);
-        retryBtn.setVisibility(View.GONE);
-        retryBtn.setOnClickListener(v -> { if (currentCh != null) { retryCount = 0; startPlayback(); } });
-        pagePlayer.addView(retryBtn, lpM(-1, -2, 8));
+        if (nextBtn != null) {
+            nextBtn.setImageResource(vod ? R.drawable.ic_forward10 : R.drawable.ic_next);
+            nextBtn.setContentDescription(vod ? "Avançar 10 segundos" : "Próximo canal");
+        }
+        if (seekRow != null && !vod) seekRow.setVisibility(View.GONE);
+        if (overlayBottom != null) {
+            View badge = overlayBottom.findViewWithTag("liveBadge");
+            if (badge != null) badge.setVisibility(
+                    currentCh != null && !vod ? View.VISIBLE : View.GONE);
+        }
+        syncFavIcon();
     }
 
     void ensurePlayer() {
@@ -896,25 +1013,27 @@ public class MainActivity extends Activity {
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_BUFFERING) {
-                    status.setText("Carregando… (buffer)");
-                    status.setTextColor(MUTED);
+                    showStatus("Carregando…", TEXT, false);
+                    pokeControls();
                 } else if (state == Player.STATE_READY) {
                     retryCount = 0;
                     if (retryBtn != null) retryBtn.setVisibility(View.GONE);
                     int subs = countTextTracks();
-                    status.setText(subs > 0
-                            ? "Tocando ▶  •  Legenda disponível (" + subs + (subs == 1 ? " faixa" : " faixas") + ")"
-                            : "Tocando ▶  •  Este canal não traz faixa de legenda");
-                    status.setTextColor(subs > 0 ? OK : WARN);
+                    showStatus(subs > 0
+                            ? "Legenda disponível (" + subs + (subs == 1 ? " faixa" : " faixas") + ")"
+                            : "Sem faixa de legenda neste canal",
+                            subs > 0 ? OK : WARN, true);
+                    pokeControls();
                     log("Player: tocando (ExoPlayer), faixas de legenda=" + subs);
                     markHealth(currentCh, 1);
                 } else if (state == Player.STATE_ENDED) {
-                    status.setText("O canal terminou (fim da transmissão).");
-                    status.setTextColor(MUTED);
+                    showStatus("Fim da transmissão", TEXT, false);
+                    setControlsVisible(true);
                 }
             }
             @Override public void onIsPlayingChanged(boolean isPlaying) {
-                playPauseBtn.setText(isPlaying ? "⏸" : "▶");
+                playPauseBtn.setImageResource(isPlaying ? R.drawable.ic_pause : R.drawable.ic_play);
+                if (isPlaying) pokeControls(); else { handler.removeCallbacks(hideControlsTask); setControlsVisible(true); }
                 if (!isPlaying) saveProgress(true);
             }
             @Override public void onPlayerError(PlaybackException error) {
@@ -924,17 +1043,16 @@ public class MainActivity extends Activity {
                 if (currentCh != null && retryCount < 3) {
                     retryCount++;
                     int wait = retryCount * 2;
-                    status.setText("Falhou a conexão com o canal 😢 Tentando de novo em "
-                            + wait + "s (" + retryCount + "/3)…");
-                    status.setTextColor(WARN);
+                    showStatus("Conexão falhou. Tentando de novo em "
+                            + wait + "s (" + retryCount + "/3)…", WARN, false);
+                    setControlsVisible(true);
                     log("Player: nova tentativa " + retryCount + "/3 em " + wait + "s");
                     retryTask = () -> startPlayback();
                     handler.postDelayed(retryTask, wait * 1000L);
                 } else {
                     markHealth(currentCh, 2);
-                    status.setText("Não deu play 😢 " + humanPlayerError(error)
-                            + " Toca em Tentar de novo ou escolhe outro canal — detalhes em Logs.");
-                    status.setTextColor(ERR);
+                    showStatus("Não deu play. " + humanPlayerError(error), ERR, false);
+                    setControlsVisible(true);
                     if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
                 }
             }
@@ -1052,6 +1170,7 @@ public class MainActivity extends Activity {
             }
             if (subtitleView != null) subtitleView.bringToFront();
             if (caption != null) caption.bringToFront();
+            if (overlayControls != null && !inPip) overlayControls.bringToFront();
         });
     }
 
@@ -1065,8 +1184,9 @@ public class MainActivity extends Activity {
         caption.setText(""); caption.setVisibility(View.GONE); if (subtitleView != null) subtitleView.setCues(null);
         if (byUser) {
             nowPlaying.setText("Parado.");
-            status.setText("");
-            playPauseBtn.setText("▶");
+            showStatus("", TEXT, false);
+            playPauseBtn.setImageResource(R.drawable.ic_play);
+            setControlsVisible(true);
             log("Player: parado pelo usuário");
         }
     }
@@ -1087,6 +1207,32 @@ public class MainActivity extends Activity {
     @Override protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         if (player != null && player.isPlaying() && currentCh != null) enterPip();
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean isInPip,
+            Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPip, newConfig);
+        inPip = isInPip;
+        // Na janelinha só o vídeo: some header, abas, overlay e legenda reserva
+        int vis = isInPip ? View.GONE : View.VISIBLE;
+        if (headerBar != null) headerBar.setVisibility(vis);
+        if (tabsBar != null) tabsBar.setVisibility(vis);
+        if (resumeBtn != null && isInPip) resumeBtn.setVisibility(View.GONE);
+        if (overlayControls != null)
+            overlayControls.setVisibility(isInPip ? View.GONE : View.VISIBLE);
+        if (caption != null && isInPip) caption.setVisibility(View.GONE);
+        root.setPadding(isInPip ? 0 : dp(10), isInPip ? 0 : dp(6),
+                isInPip ? 0 : dp(10), isInPip ? 0 : dp(4));
+        if (isInPip) {
+            show(pagePlayer);
+            handler.removeCallbacks(hideControlsTask);
+        } else {
+            overlayControls.setAlpha(1f);
+            controlsVisible = true;
+            pokeControls();
+        }
+        handler.postDelayed(this::adjustVideoSize, 200);
+        log("Player: PiP " + (isInPip ? "janela só com vídeo" : "voltou pra tela cheia do app"));
     }
 
     @Override public void onBackPressed() {
@@ -1158,12 +1304,7 @@ public class MainActivity extends Activity {
         int vis = fullscreen ? View.GONE : View.VISIBLE;
         if (headerBar != null) headerBar.setVisibility(vis);
         if (tabsBar != null) tabsBar.setVisibility(vis);
-        if (nowPlaying != null) nowPlaying.setVisibility(vis);
-        if (playerRow != null) playerRow.setVisibility(vis);
-        if (playerRow2 != null) playerRow2.setVisibility(vis);
-        if (status != null) status.setVisibility(vis);
         if (resumeBtn != null && fullscreen) resumeBtn.setVisibility(View.GONE);
-        if (retryBtn != null && fullscreen) retryBtn.setVisibility(View.GONE);
         setRequestedOrientation(fullscreen
                 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -1172,11 +1313,12 @@ public class MainActivity extends Activity {
                 ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                   | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 : View.SYSTEM_UI_FLAG_VISIBLE);
-        if (fsBtn != null) fsBtn.setText(fullscreen ? "⛶ Sair" : "⛶ Tela cheia");
-        if (fsExitBtn != null) {
-            fsExitBtn.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
-            if (fullscreen) fsExitBtn.bringToFront();
+        if (fsBtn != null) {
+            fsBtn.setImageResource(fullscreen ? R.drawable.ic_fullscreen_exit
+                    : R.drawable.ic_fullscreen);
+            fsBtn.setContentDescription(fullscreen ? "Sair da tela cheia" : "Tela cheia");
         }
+        pokeControls();
         root.setPadding(fullscreen ? 0 : dp(10), fullscreen ? 0 : dp(6),
                 fullscreen ? 0 : dp(10), fullscreen ? 0 : dp(4));
         handler.postDelayed(this::adjustVideoSize, 250);
@@ -1192,14 +1334,22 @@ public class MainActivity extends Activity {
             // PiP só aceita proporção entre 0.418 e 2.39
             float r = (float) ratio.getNumerator() / ratio.getDenominator();
             if (r < 0.42f || r > 2.38f) ratio = new Rational(16, 9);
-            PictureInPictureParams params = new PictureInPictureParams.Builder()
-                    .setAspectRatio(ratio).build();
+            PictureInPictureParams.Builder pb = new PictureInPictureParams.Builder()
+                    .setAspectRatio(ratio);
+            // PiP recorta a partir do retângulo do VÍDEO, não da tela inteira
+            // (antes a janelinha mostrava a navegação inferior cortada)
+            Rect hint = new Rect();
+            if (videoSurface != null && videoSurface.getGlobalVisibleRect(hint)
+                    && hint.width() > 0 && hint.height() > 0)
+                pb.setSourceRectHint(hint);
+            if (Build.VERSION.SDK_INT >= 31) pb.setAutoEnterEnabled(true);
+            PictureInPictureParams params = pb.build();
             boolean ok = enterPictureInPictureMode(params);
             log("Player: PiP " + (ok ? "entrou" : "recusado pelo sistema"));
-            if (!ok) toast("O sistema recusou o PiP 😢 Confere a permissão do app nas configurações.");
+            if (!ok) toast("O sistema recusou o PiP Confere a permissão do app nas configurações.");
         } catch (Exception e) {
             log("Player: PiP erro " + e);
-            toast("PiP não disponível aqui 😢");
+            toast("PiP não disponível aqui ");
         }
     }
 
@@ -1250,7 +1400,7 @@ public class MainActivity extends Activity {
         log("Transcrição: diálogo aberto (Legenda Instantânea do sistema "
                 + (liveCaptionOn ? "LIGADA" : "desligada/não detectada") + ")");
         new AlertDialog.Builder(this)
-                .setTitle("🎙 Transcrição automática")
+                .setTitle("Transcrição automática")
                 .setMessage("Sinceridade: embutir transcrição de verdade no LumeTV hoje não é viável leve.\n\n"
                         + "• O reconhecedor de voz do Android escuta o MICROFONE, não o áudio interno do vídeo.\n"
                         + "• Whisper no aparelho exigiria baixar um modelo de centenas de MB e torrar bateria/processador — inviável neste celular e neste app.\n\n"
@@ -1380,13 +1530,13 @@ public class MainActivity extends Activity {
         if (currentCh == null) { toast("Toca algo primeiro"); return; }
         String[] opts = {
             "Faixa de legenda do canal/filme",
-            "🔎 Buscar no OpenSubtitles",
-            "📂 Carregar .srt/.vtt do celular",
-            "🎨 Aparência da legenda",
+            "Buscar no OpenSubtitles",
+            "Carregar .srt/.vtt do celular",
+            "Aparência da legenda",
             "⏱ Ajuste de sincronia (" + String.format(Locale.ROOT, "%+.1fs", subOffsetMs / 1000.0) + ")",
             extSubs.isEmpty() ? "Legenda externa: nenhuma" : "✕ Desligar legenda externa (" + extSubLabel + ")"
         };
-        new AlertDialog.Builder(this).setTitle("💬 Legendas — " + currentCh.name)
+        new AlertDialog.Builder(this).setTitle("Legendas — " + currentCh.name)
                 .setItems(opts, (d, w) -> {
                     if (w == 0) pickSubtitle();
                     else if (w == 1) openSubtitlesFlow();
@@ -1414,7 +1564,7 @@ public class MainActivity extends Activity {
             "Fundo: forte", "Fundo: leve", "Fundo: sem fundo",
             "Posição: embaixo", "Posição: em cima"
         };
-        new AlertDialog.Builder(this).setTitle("🎨 Aparência da legenda")
+        new AlertDialog.Builder(this).setTitle("Aparência da legenda")
                 .setItems(opts, (d, w) -> {
                     if (w == 0) capSize = Math.max(14, capSize - 3);
                     else if (w == 1) capSize = Math.min(42, capSize + 3);
@@ -1477,7 +1627,7 @@ public class MainActivity extends Activity {
                     + "Cria uma conta grátis em opensubtitles.com, gera a chave em Consumers e cola aqui. "
                     + "Ela fica salva só neste aparelho. Sem chave, usa o .srt do celular.", 15, MUTED));
             box.addView(in);
-            new AlertDialog.Builder(this).setTitle("🔎 OpenSubtitles — precisa de chave")
+            new AlertDialog.Builder(this).setTitle("OpenSubtitles — precisa de chave")
                     .setView(box)
                     .setPositiveButton("Salvar e buscar", (d, w) -> {
                         String k = in.getText().toString().trim();
@@ -1501,7 +1651,7 @@ public class MainActivity extends Activity {
     void searchOpenSubtitles(String apiKey) {
         final Ch target = currentCh;
         final String query = cleanTitleForSearch(target);
-        toast("🔎 Buscando legenda pra “" + query + "”…");
+        toast("Buscando legenda pra “" + query + "”…");
         log("OpenSubtitles: buscando query=\"" + query + "\""
                 + (target.season > 0 ? " S" + target.season + "E" + target.episode : ""));
         new Thread(() -> {
@@ -1576,7 +1726,7 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 log("OpenSubtitles: ERRO busca " + e);
-                runOnUiThread(() -> toast("Erro buscando legenda 😢 Detalhes em Logs."));
+                runOnUiThread(() -> toast("Erro buscando legenda Detalhes em Logs."));
             }
         }).start();
     }
@@ -1620,11 +1770,11 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     int n = loadSubtitleText(srt, "OpenSubtitles: " + label);
                     toast(n > 0 ? "✅ Legenda carregada (" + n + " falas)"
-                            : "A legenda baixada veio vazia/ilegível 😢");
+                            : "A legenda baixada veio vazia/ilegível ");
                 });
             } catch (Exception e) {
                 log("OpenSubtitles: ERRO download " + e);
-                runOnUiThread(() -> toast("Erro baixando legenda 😢 Detalhes em Logs."));
+                runOnUiThread(() -> toast("Erro baixando legenda Detalhes em Logs."));
             }
         }).start();
     }
@@ -1676,8 +1826,7 @@ public class MainActivity extends Activity {
                                     caption.setText(""); caption.setVisibility(View.GONE);
                                 }
                             }, 2500);
-                            status.setText("Tocando ▶  •  Legenda ligada");
-                            status.setTextColor(OK);
+                            showStatus("Legenda ligada", OK, true);
                         } else {
                             player.setTrackSelectionParameters(player.getTrackSelectionParameters()
                                     .buildUpon()
@@ -1704,7 +1853,7 @@ public class MainActivity extends Activity {
 
         LinearLayout headRow = new LinearLayout(this);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
-        channelsHeader = tv("", 17, TEXT);
+        channelsHeader = tv("", 22, TEXT);
         channelsHeader.setSingleLine(true);
         channelsHeader.setEllipsize(TextUtils.TruncateAt.END);
         channelsHeader.setTypeface(null, Typeface.BOLD);
@@ -1716,9 +1865,14 @@ public class MainActivity extends Activity {
         overflowBtn.setOnClickListener(v -> channelsOverflowMenu());
         headRow.addView(overflowBtn, lp(dp(48), dp(44)));
         pageChannels.addView(headRow);
+        channelsSub = tv("", 13, MUTED);
+        channelsSub.setSingleLine(true);
+        channelsSub.setEllipsize(TextUtils.TruncateAt.END);
+        channelsSub.setPadding(0, 0, 0, dp(2));
+        pageChannels.addView(channelsSub);
 
         LinearLayout searchRow = new LinearLayout(this);
-        search = et("Buscar canal ou grupo…");
+        search = et("Buscar na biblioteca…");
         search.setSingleLine(true);
         search.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 15);
         LinearLayout.LayoutParams sp = lpW(0, dp(48), 1);
@@ -2372,7 +2526,7 @@ public class MainActivity extends Activity {
         NameFilter f = currentNameFilter();
         if (f == null || f.wanted.isEmpty()) {
             show(pageInsert);
-            setInsertStatus("Filtro de nomes ligado, mas a lista de nomes está vazia 🙂\n"
+            setInsertStatus("Filtro de nomes ligado, mas a lista de nomes está vazia \n"
                     + "Cola os nomes (um por linha), escolhe um .txt ou volta pra Grade Brasil.", WARN);
             return false;
         }
@@ -2389,7 +2543,7 @@ public class MainActivity extends Activity {
         if (replaceMode) {
             replaceMode = false;
             if (replaceBtn != null) {
-                replaceBtn.setText("🔀 Modo: somar à lista atual (toca pra substituir)");
+                replaceBtn.setText("Modo: somar à lista atual (toca pra substituir)");
                 replaceBtn.setBackground(rounded(SURFACE2, 14));
             }
         }
@@ -2473,7 +2627,7 @@ public class MainActivity extends Activity {
         if (bad == 0) {
             toast(badFav > 0
                     ? "Só favoritos estão sem sinal — eles ficam protegidos ⭐"
-                    : "Nenhum canal sem sinal pra excluir. Testa o sinal primeiro 📡");
+                    : "Nenhum canal sem sinal pra excluir. Testa o sinal primeiro ");
             return;
         }
         new AlertDialog.Builder(this)
@@ -2500,7 +2654,7 @@ public class MainActivity extends Activity {
                 + (auto ? " automaticamente após o teste" : " pelo usuário")
                 + (keptFav > 0 ? "; " + keptFav + " favorito(s) sem sinal mantidos" : "")
                 + "; restam " + totalChannels);
-        toast("🗑 " + removed + " canais sem sinal excluídos. Restam " + totalChannels + ".");
+        toast("" + removed + " canais sem sinal excluídos. Restam " + totalChannels + ".");
         logFilterCounts("exclusão sem sinal");
     }
 
@@ -2534,7 +2688,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Excluir " + count + " canal(is)?")
                 .setMessage("Eles saem da biblioteca deste aparelho."
-                        + (favSelF > 0 ? "\n⚠ " + favSelF + " deles é favorito e também sai." : "")
+                        + (favSelF > 0 ? "\n" + favSelF + " deles é favorito e também sai." : "")
                         + "\nNão dá pra desfazer (dá pra importar a lista de novo).")
                 .setPositiveButton("Excluir", (d, w) -> {
                     int removed;
@@ -2578,7 +2732,7 @@ public class MainActivity extends Activity {
                     groupBarSignature = ""; invalidateCounts();
                     log("Seleção: " + removed + " canais excluídos em lote");
                     setSelectMode(false);
-                    toast("🗑 " + removed + " excluídos. Restam " + totalChannels + ".");
+                    toast("" + removed + " excluídos. Restam " + totalChannels + ".");
                 })
                 .setNegativeButton("Cancelar", null).show();
     }
@@ -2588,14 +2742,14 @@ public class MainActivity extends Activity {
         if (total == 0) { toast("Nenhum canal pra apagar"); return; }
         long favCount = dbCount("SELECT COUNT(*) FROM favorites f JOIN channels c ON c.url=f.url", null);
         new AlertDialog.Builder(this)
-                .setTitle("⚠ Apagar TODOS os canais?")
+                .setTitle("Apagar TODOS os canais?")
                 .setMessage("Vão sair os " + total + " canais salvos neste aparelho"
                         + (favCount > 0 ? ", incluindo " + favCount + " favorito(s)" : "")
                         + ".\n\nNão dá pra desfazer. Se quiser guardar, exporta o .m3u antes ⬆")
                 .setPositiveButton("Continuar", (d, w) -> new AlertDialog.Builder(this)
                         .setTitle("Tem certeza mesmo?")
                         .setMessage("Apagar os " + total + " canais de vez?")
-                        .setPositiveButton("🗑 Apagar tudo", (d2, w2) -> deleteAllChannels())
+                        .setPositiveButton("Apagar tudo", (d2, w2) -> deleteAllChannels())
                         .setNegativeButton("Cancelar", null).show())
                 .setNegativeButton("Cancelar", null).show();
     }
@@ -2613,9 +2767,9 @@ public class MainActivity extends Activity {
         setSelectMode(false);
         syncChips();
         refresh();
-        if (insertStatus != null) setInsertStatus("Lista limpa. Adiciona uma nova quando quiser 🙂", MUTED);
+        if (insertStatus != null) setInsertStatus("Lista limpa. Adiciona uma nova quando quiser ", MUTED);
         log("Apagar tudo: " + total + " canais excluídos pelo usuário (favoritos incluídos)");
-        toast("🗑 " + total + " canais apagados.");
+        toast("" + total + " canais apagados.");
     }
 
     void pickExport() {
@@ -2689,7 +2843,7 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 log("Exportar: ERRO " + e);
-                runOnUiThread(() -> toast("Não consegui exportar 😢 Detalhes em Logs."));
+                runOnUiThread(() -> toast("Não consegui exportar Detalhes em Logs."));
             }
         }).start();
     }
@@ -2781,7 +2935,7 @@ public class MainActivity extends Activity {
         gp.setOnClickListener(v -> importFromPaste(pasteIn.getText().toString()));
         pageInsert.addView(gp, lpM(-1, -2, 10));
 
-        Button gf = btn("📂 Abrir arquivo .m3u / .m3u8 / .zip do celular", false);
+        Button gf = btn("Abrir arquivo .m3u / .m3u8 / .zip do celular", false);
         gf.setOnClickListener(v -> {
             if (!ensureNameFilterReady()) return;
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -2830,7 +2984,7 @@ public class MainActivity extends Activity {
             }
         });
         pageInsert.addView(customNamesIn, lpM(-1, -2, 6));
-        pickNamesBtn = btn("📄 Escolher .txt com nomes", false);
+        pickNamesBtn = btn("Escolher .txt com nomes", false);
         pickNamesBtn.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -2838,17 +2992,17 @@ public class MainActivity extends Activity {
             startActivityForResult(i, reqNames);
         });
         pageInsert.addView(pickNamesBtn, lpM(-1, -2, 8));
-        cleanGradeBtn = btn("🧹 Limpar biblioteca mantendo só grade/nomes", false);
+        cleanGradeBtn = btn("Limpar biblioteca mantendo só grade/nomes", false);
         cleanGradeBtn.setOnClickListener(v -> confirmCleanKeepingNames());
         pageInsert.addView(cleanGradeBtn, lpM(-1, -2, 8));
         updateNameFilterUi();
 
-        replaceBtn = btn("🔀 Modo: somar à lista atual (toca pra substituir)", false);
+        replaceBtn = btn("Modo: somar à lista atual (toca pra substituir)", false);
         replaceBtn.setOnClickListener(v -> {
             replaceMode = !replaceMode;
             replaceBtn.setText(replaceMode
-                    ? "⚠ Modo: SUBSTITUIR lista atual na próxima importação"
-                    : "🔀 Modo: somar à lista atual (toca pra substituir)");
+                    ? "Modo: SUBSTITUIR lista atual na próxima importação"
+                    : "Modo: somar à lista atual (toca pra substituir)");
             replaceBtn.setBackground(rounded(replaceMode ? Color.rgb(153, 27, 27) : SURFACE2, 14));
             log("Importar: modo " + (replaceMode ? "SUBSTITUIR" : "somar/acumular"));
         });
@@ -2856,7 +3010,7 @@ public class MainActivity extends Activity {
         pageInsert.addView(tv("Por padrão, cada lista ou canal novo SOMA aos que já estão no aparelho "
                 + "(sem duplicar o mesmo link). Substituir só se você ligar o modo acima.", 15, MUTED));
 
-        Button clearBtn = btn("🗑 Apagar todos os canais", false);
+        Button clearBtn = btn("Apagar todos os canais", false);
         clearBtn.setOnClickListener(v -> confirmDeleteAll());
         pageInsert.addView(clearBtn, lpM(-1, -2, 10));
 
@@ -2871,7 +3025,7 @@ public class MainActivity extends Activity {
         });
         pageInsert.addView(autoRemoveBox, lpM(-1, -2, 14));
 
-        updateBtn = btn("🔄 Procurar atualizações", false);
+        updateBtn = btn("Procurar atualizações", false);
         updateBtn.setOnClickListener(v -> checkUpdates(true));
         pageInsert.addView(updateBtn, lpM(-1, -2, 18));
         updateStatus = tv("Versão instalada: " + VERSION, 15, MUTED);
@@ -2913,7 +3067,7 @@ public class MainActivity extends Activity {
             filter = currentNameFilter();
             nameFilterOn = wasOn;
             if (filter == null || filter.wanted.isEmpty()) {
-                setInsertStatus("Lista de nomes vazia 🙂 Cola os nomes ou volta pra Grade Brasil.", WARN);
+                setInsertStatus("Lista de nomes vazia Cola os nomes ou volta pra Grade Brasil.", WARN);
                 return;
             }
         }
@@ -2949,7 +3103,7 @@ public class MainActivity extends Activity {
                 try { db.endTransaction(); } catch (Exception ignored) {}
                 log("Limpar mantendo grade/nomes: ERRO " + e);
                 runOnUiThread(() -> { setBusy(false, null);
-                    setInsertStatus("Não consegui conferir a biblioteca 😢 Detalhes em Logs.", ERR); });
+                    setInsertStatus("Não consegui conferir a biblioteca Detalhes em Logs.", ERR); });
                 return;
             }
             final long keepF = keep, removeF = total - keep;
@@ -2971,7 +3125,7 @@ public class MainActivity extends Activity {
                                 + (favRemove > 0 ? ", incluindo " + favRemove + " favorito(s)" : "")
                                 + ".\n" + filter.notFoundCount() + " nomes da lista não têm canal na biblioteca."
                                 + "\n\nNão dá pra desfazer (dá pra importar a lista de novo).")
-                        .setPositiveButton("🧹 Limpar (" + removeF + " saem)", (d, w) -> {
+                        .setPositiveButton("Limpar (" + removeF + " saem)", (d, w) -> {
                             int removed = db.delete("channels",
                                     "url NOT IN (SELECT url FROM keep_urls)", null);
                             db.execSQL("DELETE FROM favorites WHERE url NOT IN (SELECT url FROM channels)");
@@ -2988,7 +3142,7 @@ public class MainActivity extends Activity {
                             List<String> nf = filter.notFound();
                             if (!nf.isEmpty()) log("Limpar: SEM match: " + String.join(", ", nf));
                             logFilterCounts("limpeza grade/nomes");
-                            toast("🧹 " + removed + " fora, " + keepF + " ficaram 📺");
+                            toast("" + removed + " fora, " + keepF + " ficaram ");
                         })
                         .setNegativeButton("Cancelar", (d, w) -> db.delete("keep_urls", null, null))
                         .setOnCancelListener(d -> db.delete("keep_urls", null, null))
@@ -3028,12 +3182,12 @@ public class MainActivity extends Activity {
                 + "Se a lista não carregar, copia e manda pra Summy.", 15, MUTED));
 
         LinearLayout row = new LinearLayout(this);
-        Button copy = btn("📋 Copiar", true), share = btn("↗ Compartilhar", false), clear = btn("Limpar", false);
+        Button copy = btn("Copiar", true), share = btn("↗ Compartilhar", false), clear = btn("Limpar", false);
         copy.setOnClickListener(v -> {
             android.content.ClipboardManager cm =
                     (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             cm.setPrimaryClip(ClipData.newPlainText("LumeTV logs", logBuf.toString()));
-            toast("Logs copiados 📋");
+            toast("Logs copiados ");
         });
         share.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_SEND);
@@ -3067,7 +3221,7 @@ public class MainActivity extends Activity {
     // ---------- Importação ----------
 
     void importFromUrl(String u) {
-        if (u.isEmpty()) { setInsertStatus("Cola um link primeiro 🙂", WARN); return; }
+        if (u.isEmpty()) { setInsertStatus("Cola um link primeiro ", WARN); return; }
         if (!ensureNameFilterReady()) return;
         if (u.contains("#EXTINF") || u.startsWith("#EXTM3U")) {
             log("Importar: conteúdo colado no campo de link, tratando como texto");
@@ -3129,7 +3283,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     setBusy(false, null);
                     refresh();
-                    setInsertStatus("Não consegui baixar a lista inteira 😢\nMotivo: " + humanError(e)
+                    setInsertStatus("Não consegui baixar a lista inteira \nMotivo: " + humanError(e)
                             + (session.parsed > 0 ? "\n✅ " + session.novos + " canais novos já ficaram salvos." : "")
                             + "\n\nConfere se o link está completo e se a internet tá de pé. "
                             + "Detalhes na aba Logs.", ERR);
@@ -3140,7 +3294,7 @@ public class MainActivity extends Activity {
 
     void importFromPaste(String text) {
         String t = text == null ? "" : text.trim();
-        if (t.isEmpty()) { setInsertStatus("Cola o conteúdo da lista primeiro 🙂", WARN); return; }
+        if (t.isEmpty()) { setInsertStatus("Cola o conteúdo da lista primeiro ", WARN); return; }
         if (!ensureNameFilterReady()) return;
         if (t.matches("(?is)^https?://\\S+$")) {
             log("Importar: link colado no campo de conteúdo, tratando como link");
@@ -3168,7 +3322,7 @@ public class MainActivity extends Activity {
                 session.logFilterSummary(source + " (erro)");
                 log("Importar: ERRO " + e);
                 runOnUiThread(() -> { setBusy(false, null); refresh();
-                    setInsertStatus("Não consegui ler o conteúdo 😢 Motivo: " + e.getMessage(), ERR); });
+                    setInsertStatus("Não consegui ler o conteúdo Motivo: " + e.getMessage(), ERR); });
             }
         }).start();
     }
@@ -3188,7 +3342,7 @@ public class MainActivity extends Activity {
                 continue;
             }
             files++;
-            runOnUiThread(() -> setInsertStatus(label + "… lendo " + en + " 📦", MUTED));
+            runOnUiThread(() -> setInsertStatus(label + "… lendo " + en + " ", MUTED));
             CountingInputStream cin = new CountingInputStream(zin);
             BufferedReader br = new BufferedReader(
                     new InputStreamReader(cin, Charset.forName("UTF-8")), 65536);
@@ -3196,7 +3350,7 @@ public class MainActivity extends Activity {
             ParseResult r = parseReader(br, (bytes, lines, chs) -> {
                 long mb = cin.count / (1024 * 1024);
                 runOnUiThread(() -> setInsertStatus(label + "… " + en + "\n"
-                        + mb + " MB lidos, " + session.read + " canais lidos, " + session.parsed + " importados 📺", MUTED));
+                        + mb + " MB lidos, " + session.read + " canais lidos, " + session.parsed + " importados ", MUTED));
             }, session);
             r.bytes = cin.count;
             if (r.hlsStream && r.extinf == 0) {
@@ -3358,7 +3512,7 @@ public class MainActivity extends Activity {
         ParseResult r = parseReader(br, (bytes, lines, chs) -> {
             long mb = cin.count / (1024 * 1024);
             runOnUiThread(() -> setInsertStatus(label + "… " + mb + " MB lidos, "
-                    + session.read + " canais lidos, " + session.parsed + " importados 📺", MUTED));
+                    + session.read + " canais lidos, " + session.parsed + " importados ", MUTED));
         }, session);
         r.bytes = cin.count;
         br.close();
@@ -3479,7 +3633,7 @@ public class MainActivity extends Activity {
         session.logFilterSummary(source);
         if (session.parsed == 0 && session.nameFilter != null && session.read > 0) {
             setInsertStatus("Nenhum dos " + session.read + " canais lidos casou com "
-                    + session.nameFilter.label + " 😢\n"
+                    + session.nameFilter.label + " \n"
                     + session.nameFilter.notFoundCount() + " nomes sem match."
                     + (totalChannels == 0 ? "" : "\nTua biblioteca (" + totalChannels + " canais) foi mantida.")
                     + "\nDetalhes na aba Logs.", ERR);
@@ -3490,7 +3644,7 @@ public class MainActivity extends Activity {
         }
         if (session.parsed == 0) {
             String kind = sniffKind(rawText);
-            setInsertStatus("Nenhum canal encontrado 😢\nO conteúdo parece: " + kind + "."
+            setInsertStatus("Nenhum canal encontrado \nO conteúdo parece: " + kind + "."
                     + (totalChannels == 0 ? "" : "\nTua lista anterior (" + totalChannels + " canais) foi mantida.")
                     + "\nDetalhes na aba Logs — copia e manda pra Summy se travar.", ERR);
             log("Importar: falhou, 0 canais via " + source + "; lista anterior mantida (" + totalChannels + ")");
@@ -3507,12 +3661,12 @@ public class MainActivity extends Activity {
                       + session.novos + " novos, " + session.existentes + " já existiam) • "
                       + session.nameFilter.notFoundCount() + " nomes sem match. "
                     : session.novos + " canais novos, " + session.existentes + " já existiam. ")
-                + "Total agora: " + totalChannels + " canais 📺", cancelled ? WARN : OK);
+                + "Total agora: " + totalChannels + " canais ", cancelled ? WARN : OK);
         log("Importar: " + (cancelled ? "CANCELADO (parcial mantido)" : "SUCESSO")
                 + " via " + source + ": " + session.novos + " novos, " + session.existentes
                 + " já existiam, total=" + totalChannels);
         logFilterCounts("importação");
-        toast(session.novos + " novos • total " + totalChannels + " canais 📺");
+        toast(session.novos + " novos • total " + totalChannels + " canais ");
         show(pageChannels);
     }
 
@@ -3606,6 +3760,19 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    static String fmtCount(long n) {
+        return String.format(Locale.ROOT, "%,d", n).replace(',', '.');
+    }
+    long typeGroupedCount(int type) {
+        String key = "typeCount|" + type;
+        Long cached = countCache.get(key);
+        if (cached != null) return cached;
+        long n = dbCount("SELECT COUNT(*) FROM (SELECT 1 FROM channels c "
+                + "WHERE c.type=" + type + " GROUP BY c.type, c.base_key)", null);
+        countCache.put(key, n);
+        return n;
+    }
+
     // ---------- Lista de canais ----------
     void refresh() {
         if (list == null || db == null) return;
@@ -3616,11 +3783,22 @@ public class MainActivity extends Activity {
         Where w = currentWhere();
         shownTotal = shownCount(w);
         pageCache.clear();
-        String headLabel = seriesKey != null ? "📺 " + seriesName
-                : selType == 0 ? "📺 Ao vivo" : selType == 3 ? "🎬 On Demand"
-                : selType == 1 ? "🍿 Filmes" : selType == 2 ? "📺 Séries" : "Canais";
-        channelsHeader.setText(totalChannels == 0 ? headLabel
-                : headLabel + " (" + shownTotal + ")");
+        // v3.2: rótulo = filtro atual; contagem = itens agrupados do filtro
+        // (variantes/episódios contam 1), nunca o total bruto da lista
+        String headLabel = seriesKey != null ? seriesName
+                : selType == 0 ? "Ao vivo" : selType == 3 ? "On Demand"
+                : selType == 1 ? "Filmes" : selType == 2 ? "Séries" : "Biblioteca";
+        channelsHeader.setText(headLabel);
+        String unit = seriesKey != null ? "episódios"
+                : selType == 0 ? "canais" : selType == 1 ? "filmes"
+                : selType == 2 ? "séries" : "itens";
+        String sub = fmtCount(shownTotal) + " " + unit;
+        if (selType == -1 && seriesKey == null && totalChannels > 0) {
+            sub += "  •  " + fmtCount(typeGroupedCount(0)) + " ao vivo"
+                 + "  •  " + fmtCount(typeGroupedCount(1)) + " filmes"
+                 + "  •  " + fmtCount(typeGroupedCount(2)) + " séries";
+        }
+        if (channelsSub != null) channelsSub.setText(totalChannels == 0 ? "" : sub);
         boolean empty = shownTotal == 0;
         emptyBox.setVisibility(empty ? View.VISIBLE : View.GONE);
         list.setVisibility(empty ? View.GONE : View.VISIBLE);
@@ -3633,7 +3811,7 @@ public class MainActivity extends Activity {
                         + "Filmes e séries ficam em On Demand.");
                 emptyBtn.setVisibility(View.GONE);
             } else if (selType == 3 || selType == 1 || selType == 2) {
-                emptyText.setText("Nada on demand aqui ainda 🎬\n"
+                emptyText.setText("Nada on demand aqui ainda \n"
                         + "Filmes e séries são detectados pelo link/grupo/nome (S01E01). "
                         + "Se tua lista só tem canal ao vivo, é isso mesmo.");
                 emptyBtn.setVisibility(View.GONE);
@@ -3641,7 +3819,7 @@ public class MainActivity extends Activity {
                 emptyText.setText("Nenhum favorito ainda ⭐\nToque na estrela de um canal pra favoritar.");
                 emptyBtn.setVisibility(View.GONE);
             } else if (signalOnly) {
-                emptyText.setText("Nenhum canal confirmado com sinal ainda 📡\n"
+                emptyText.setText("Nenhum canal confirmado com sinal ainda \n"
                         + "Usa “Testar sinal” ou toca num canal — quem responder ganha o ● verde.");
                 emptyBtn.setVisibility(View.GONE);
             } else if (brOnly) {
@@ -3671,7 +3849,7 @@ public class MainActivity extends Activity {
                         row = new LinearLayout(MainActivity.this);
                         row.setOrientation(LinearLayout.HORIZONTAL);
                         row.setGravity(Gravity.CENTER_VERTICAL);
-                        row.setBackground(rounded(SURFACE, 18));
+                        row.setBackground(rounded(SURFACE, 16));
                         row.setPadding(dp(12), dp(10), dp(12), dp(10));
                         row.setMinimumHeight(dp(68));
                         // Logo (tvg-logo) com letra de reserva
@@ -3710,7 +3888,7 @@ public class MainActivity extends Activity {
                         check.setFocusable(false);
                         check.setVisibility(View.GONE);
                         row.addView(check, 0);
-                        TextView star = tv("☆", 26, MUTED);
+                        TextView star = tv("", 26, MUTED);
                         star.setGravity(Gravity.CENTER);
                         star.setPadding(dp(10), dp(8), dp(4), dp(8));
                         star.setContentDescription("Favoritar");
@@ -3725,7 +3903,7 @@ public class MainActivity extends Activity {
                     CheckBox check = (CheckBox) h[6];
                     check.setVisibility(selectMode ? View.VISIBLE : View.GONE);
                     check.setChecked(isSelected(c.url));
-                    row.setBackground(rounded(selectMode && isSelected(c.url) ? SURFACE2 : SURFACE, 18));
+                    row.setBackground(rounded(selectMode && isSelected(c.url) ? SURFACE2 : SURFACE, 16));
                     n.setText(displayName(c));
                     String meta = c.group;
                     if (!c.lang.isEmpty()) meta += "  •  " + c.lang;
@@ -3752,12 +3930,12 @@ public class MainActivity extends Activity {
                         badgeTxt += " • " + c.variants + " fontes/qualidades";
                     badge.setText(badgeTxt);
                     badge.setTextColor(badgeColor);
-                    star.setText(c.fav ? "★" : "☆");
-                    star.setTextColor(c.fav ? WARN : MUTED);
+                    star.setText(c.fav ? "" : "");
+                    star.setTextColor(c.fav ? ACCENT : MUTED);
                     final Ch fc = c;
                     star.setOnClickListener(x -> {
                         toggleFav(fc);
-                        toast(fc.fav ? "⭐ Favoritado: " + fc.name : "Removido dos favoritos");
+                        toast(fc.fav ? "Favoritado: " + fc.name : "Removido dos favoritos");
                         log("Favorito " + (fc.fav ? "adicionado" : "removido") + ": " + fc.name);
                         refresh();
                     });
@@ -3887,7 +4065,7 @@ public class MainActivity extends Activity {
                 + (c.type == TYPE_SERIES && c.season > 0 ? " T" + c.season + " E" + c.episode : "")
                 + (c.group == null || c.group.isEmpty() ? "" : "  •  " + c.group)
                 + (c.variants > 1 && c.type == TYPE_LIVE ? "  •  " + c.variants + " fontes" : "")
-                + (c.health == 2 ? "  •  ⚠ sem sinal da última vez" : c.health == 1 ? "  •  ● com sinal" : ""));
+                + (c.health == 2 ? "  •  sem sinal da última vez" : c.health == 1 ? "  •  ● com sinal" : ""));
         if (seekRow != null) seekRow.setVisibility(c.type != TYPE_LIVE ? View.VISIBLE : View.GONE);
         if (qualityBtn != null) qualityBtn.setVisibility(c.type == TYPE_LIVE ? View.VISIBLE : View.GONE);
         prefs.edit().putString("lastName", c.name).putString("lastUrl", c.url).apply();
@@ -3899,8 +4077,8 @@ public class MainActivity extends Activity {
         if (c == null) return;
         ensurePlayer();
         caption.setText(""); caption.setVisibility(View.GONE); if (subtitleView != null) subtitleView.setCues(null); cueEvents = 0; lastCueLog = 0; emptyCueEvents = 0; cueSamplesLogged = 0; lastTrackLogSig = "";
-        status.setText(retryCount == 0 ? "Carregando…" : "Tentando de novo (" + retryCount + "/3)…");
-        status.setTextColor(MUTED);
+        showStatus(retryCount == 0 ? "Carregando…" : "Tentando de novo (" + retryCount + "/3)…", TEXT, false);
+        syncPlayerMode(); pokeControls();
         resumeBtn.setVisibility(View.GONE);
         if (retryBtn != null) retryBtn.setVisibility(View.GONE);
         Map<String, String> headers = new HashMap<>();
@@ -3933,7 +4111,7 @@ public class MainActivity extends Activity {
                 long resume = savedProgress(c.url);
                 if (resume > 0) {
                     player.seekTo(resume);
-                    status.setText("Continuando de " + fmtTime(resume) + " ▶");
+                    showStatus("Continuando de " + fmtTime(resume), TEXT, true);
                     log("Player: continuando " + c.name + " de " + fmtTime(resume));
                 }
             }
@@ -3946,8 +4124,8 @@ public class MainActivity extends Activity {
                             + "(fonte não manda texto ou manda só em trechos com fala)");
             }, 20000);
         } catch (Exception e) {
-            status.setText("Não deu play 😢 " + e.getMessage());
-            status.setTextColor(ERR);
+            showStatus("Não deu play. " + e.getMessage(), ERR, false);
+            setControlsVisible(true);
             if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
             log("Player: ERRO ao abrir: " + e);
         }
@@ -3968,12 +4146,12 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> {
                         int n = loadSubtitleText(text, "arquivo: " + name);
                         toast(n > 0 ? "✅ Legenda carregada (" + n + " falas)"
-                                : "Não achei falas nesse arquivo 😢 É .srt/.vtt mesmo?");
+                                : "Não achei falas nesse arquivo É .srt/.vtt mesmo?");
                         if (n == 0) log("Legenda externa: arquivo sem cues legíveis");
                     });
                 } catch (Exception e) {
                     log("Legenda externa: ERRO ao ler arquivo " + e);
-                    runOnUiThread(() -> toast("Não consegui ler a legenda 😢 Detalhes em Logs."));
+                    runOnUiThread(() -> toast("Não consegui ler a legenda Detalhes em Logs."));
                 }
             }).start();
             return;
@@ -4001,7 +4179,7 @@ public class MainActivity extends Activity {
                 } catch (Exception e) {
                     log("Filtro de nomes: ERRO ao ler .txt: " + e);
                     runOnUiThread(() -> setInsertStatus(
-                            "Não consegui ler o .txt de nomes 😢 Motivo: " + e.getMessage(), ERR));
+                            "Não consegui ler o .txt de nomes Motivo: " + e.getMessage(), ERR));
                 }
             }).start();
             return;
@@ -4045,7 +4223,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> {
                         setBusy(false, null);
                         refresh();
-                        setInsertStatus("Não consegui abrir o arquivo inteiro 😢\nMotivo: " + e.getMessage()
+                        setInsertStatus("Não consegui abrir o arquivo inteiro \nMotivo: " + e.getMessage()
                                 + (session.parsed > 0
                                     ? "\n✅ " + session.novos + " canais novos já ficaram salvos." : ""), ERR);
                     });
@@ -4057,9 +4235,9 @@ public class MainActivity extends Activity {
     // ---------- Atualização (método Constela: versao.json + apk.b64) ----------
     void checkUpdates(boolean manual) {
         if (manual) {
-            if (updateBtn != null) { updateBtn.setEnabled(false); updateBtn.setText("🔄 Procurando…"); }
-            if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(false); headerUpdateBtn.setText("⏳"); }
-            toast("🔄 Procurando atualização…");
+            if (updateBtn != null) { updateBtn.setEnabled(false); updateBtn.setText("Procurando…"); }
+            if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(false); headerUpdateBtn.setText("…"); }
+            toast("Procurando atualização…");
             if (updateStatus != null) updateStatus.setText("Procurando atualização…");
             log("Atualização: checagem manual pedida pelo usuário");
         }
@@ -4090,8 +4268,8 @@ public class MainActivity extends Activity {
                     final String remoteF = remote, urlF = url, notesF = notes;
                     final int remoteCodeF = remoteCode;
                     runOnUiThread(() -> {
-                        if (updateBtn != null) { updateBtn.setEnabled(true); updateBtn.setText("🔄 Procurar atualizações"); }
-                        if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(true); headerUpdateBtn.setText("🔄"); }
+                        if (updateBtn != null) { updateBtn.setEnabled(true); updateBtn.setText("Procurar atualizações"); }
+                        if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(true); headerUpdateBtn.setText("↻"); }
                         if (remoteCodeF > VERSION_CODE) {
                             if (updateStatus != null)
                                 updateStatus.setText("Nova versão disponível: " + remoteF + " ✨");
@@ -4112,20 +4290,20 @@ public class MainActivity extends Activity {
                     });
                 } else if (manual) {
                     runOnUiThread(() -> {
-                        if (updateBtn != null) { updateBtn.setEnabled(true); updateBtn.setText("🔄 Procurar atualizações"); }
-                        if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(true); headerUpdateBtn.setText("🔄"); }
-                        if (updateStatus != null) updateStatus.setText("Não consegui ler a versão no GitHub 😢 Tenta de novo.");
+                        if (updateBtn != null) { updateBtn.setEnabled(true); updateBtn.setText("Procurar atualizações"); }
+                        if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(true); headerUpdateBtn.setText("↻"); }
+                        if (updateStatus != null) updateStatus.setText("Não consegui ler a versão no GitHub Tenta de novo.");
                     });
                     log("Atualização: versao.json sem campos esperados");
                 }
             } catch (Exception e) {
                 log("Atualização: não consegui conferir (" + e.getMessage() + ")");
                 if (manual) runOnUiThread(() -> {
-                    if (updateBtn != null) { updateBtn.setEnabled(true); updateBtn.setText("🔄 Procurar atualizações"); }
-                        if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(true); headerUpdateBtn.setText("🔄"); }
+                    if (updateBtn != null) { updateBtn.setEnabled(true); updateBtn.setText("Procurar atualizações"); }
+                        if (headerUpdateBtn != null) { headerUpdateBtn.setEnabled(true); headerUpdateBtn.setText("↻"); }
                     if (updateStatus != null)
-                        updateStatus.setText("Erro ao procurar atualização 😢 Confere a internet e tenta de novo.");
-                    toast("Erro ao procurar atualização 😢");
+                        updateStatus.setText("Erro ao procurar atualização Confere a internet e tenta de novo.");
+                    toast("Erro ao procurar atualização ");
                 });
             }
         }).start();

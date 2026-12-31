@@ -113,3 +113,19 @@ vez para `libs/`, que fica fora do repositório).
   em cache invalidado só quando os dados mudam, busca com debounce de
   400ms, logos com pool menor, dedupe de pedidos, cache LRU, memória
   negativa e decode reduzido.
+
+## v3.2 (31/12/2026)
+- Player refeito como streaming: controles DENTRO do vídeo com gradiente
+  (título no topo, centro anterior/play-pause/próximo ou -10/+10 no VOD,
+  seek embaixo no VOD, ícones de favorito/qualidade/legenda/transcrição/
+  PiP/tela cheia). Toque no vídeo mostra/some; somem sozinhos em 3s
+  tocando. Sem fileiras de botões embaixo do vídeo; status é pílula
+  mínima sobre o vídeo que some sozinha.
+- PiP consertado: sourceRectHint no retângulo do vídeo +
+  onPictureInPictureModeChanged esconde header/abas/overlay — a
+  janelinha mostra só o vídeo (antes mostrava a navegação cortada).
+- Cabeçalho honesto: "Biblioteca" com itens agrupados e quebra
+  (ao vivo/filmes/séries); cada filtro mostra seu rótulo e sua
+  contagem agrupada. Nada de "Canais (30k)" somando tudo.
+- Ícone adaptativo próprio (play lima em navy) e ícones vetoriais na
+  interface, sem emoji.

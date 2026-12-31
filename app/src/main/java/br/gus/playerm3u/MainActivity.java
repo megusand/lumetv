@@ -40,8 +40,8 @@ import androidx.media3.ui.SubtitleView;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.3";
-    static final int VERSION_CODE = 17;
+    static final String VERSION = "3.4";
+    static final int VERSION_CODE = 18;
 
     // Paleta v1.6: navy profundo + lima (inspiração: apps de TV polidos,
     // sem copiar marca/asset de ninguém). Lima só no que importa: ação,
@@ -135,6 +135,13 @@ public class MainActivity extends Activity {
         String base = c.type == TYPE_SERIES ? seriesTitle(c.name) : c.name;
         c.baseKey = NameFilter.normalizeName(base);
         if (c.baseKey.isEmpty()) c.baseKey = Ch.norm(base).trim();
+        // v3.4: nome vazio/só símbolos gerava base_key='' e essas linhas
+        // voltavam pra fila da unificação pra sempre (loop 400000/20 no
+        // log do Gus, queimando CPU/IO durante o vídeo). Chave única
+        // estável por URL: nunca vazia, nunca agrupa estranhos.
+        if (c.baseKey.isEmpty())
+            c.baseKey = "sem-nome-" + Integer.toHexString(
+                    (c.url == null ? "" : c.url).hashCode());
     }
     static String typeLabel(int t) {
         return t == TYPE_MOVIE ? "Filme" : t == TYPE_SERIES ? "Série" : "Ao vivo";
@@ -436,6 +443,7 @@ public class MainActivity extends Activity {
     String seriesKey = null, seriesName = null;
     Button typeAllBtn, typeLiveBtn, typeVodBtn, typeMovieBtn, typeSeriesBtn, seriesBackBtn;
     LinearLayout headerBar, tabsBar, playerRow, playerRow2, seekRow, iconRowView;
+    ImageButton[] overlayIconBtns;
     ImageButton fsBtn, pipBtn, qualityBtn, subMenuBtn, liveCapBtn;
     Button fsExitBtn;
     SeekBar seekBar; TextView timeCur, timeLeft; boolean seeking = false;
@@ -466,6 +474,8 @@ public class MainActivity extends Activity {
     Ch currentCh;
     int retryCount = 0;
     int liveReconnects = 0; // v3.3: reconexões seguidas do ao vivo
+    boolean reconnectPending = false; // v3.4: ENDED+erro não duplicam
+    long readySince = 0; // v3.4: só zera contador após tocar estável
     boolean backfillRunning = false;
     final Handler handler = new Handler(Looper.getMainLooper());
     Runnable retryTask;
@@ -891,8 +901,9 @@ public class MainActivity extends Activity {
         overlayTop.addView(topRow, 0);
         // Botões com peso: dividem a largura disponível em qualquer tela/
         // fonte, alvo de toque >=48dp em telas comuns e NENHUM cortado.
-        for (ImageButton b : new ImageButton[]{favPlayerBtn, qualityBtn, subMenuBtn,
-                liveCapBtn, pipBtn, fsBtn}) {
+        overlayIconBtns = new ImageButton[]{favPlayerBtn, qualityBtn, subMenuBtn,
+                liveCapBtn, pipBtn, fsBtn};
+        for (ImageButton b : overlayIconBtns) {
             LinearLayout.LayoutParams bp = lpW(0, dp(52), 1); bp.leftMargin = dp(2);
             b.setMinimumWidth(dp(44)); b.setMinimumHeight(dp(52));
             iconRow.addView(b, bp);
@@ -1019,12 +1030,12 @@ public class MainActivity extends Activity {
                 .setIgnoredTextSelectionFlags(0)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .setSelectUndeterminedTextLanguage(true));
-        // v3.3: buffer maior — rede/fonte instável de .ts ao vivo não pode
-        // derrubar a transmissão por qualquer soluço.
+        // v3.4: volta aos valores estáveis pré-v3.3 (perto do padrão do
+        // Media3). O buffer gigante da v3.3 (30s/120s, 64MB priorizando
+        // tempo) fazia o player sugar a fonte .ts e a conexão caía em
+        // STATE_ENDED a cada poucos segundos no log do Gus.
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(30000, 120000, 2500, 5000)
-                .setTargetBufferBytes(64 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBufferDurationsMs(15000, 50000, 2500, 5000)
                 .build();
         player = new ExoPlayer.Builder(this)
                 .setTrackSelector(selector)
@@ -1037,12 +1048,20 @@ public class MainActivity extends Activity {
                     showStatus("Carregando…", TEXT, false);
                     pokeControls();
                 } else if (state == Player.STATE_READY) {
-                    retryCount = 0;
-                    if (liveReconnects > 0) {
-                        log("Player: transmissão ao vivo recuperada após "
-                                + liveReconnects + " reconexão(ões)");
-                        liveReconnects = 0;
-                    }
+                    // v3.4: tocar 2s e cair não zera o contador — senão o
+                    // backoff nunca cresce e vira churn de reconexão.
+                    // Só zera após 30s tocando estável no mesmo canal.
+                    readySince = System.currentTimeMillis();
+                    final Ch readyCh = currentCh;
+                    final int recs = liveReconnects;
+                    handler.postDelayed(() -> {
+                        if (currentCh == readyCh && player != null && player.isPlaying()
+                                && System.currentTimeMillis() - readySince >= 29000) {
+                            if (recs > 0) log("Player: transmissão estável há 30s após "
+                                    + recs + " reconexão(ões); contador zerado");
+                            retryCount = 0; liveReconnects = 0;
+                        }
+                    }, 30000);
                     if (retryBtn != null) retryBtn.setVisibility(View.GONE);
                     int subs = countTextTracks();
                     showStatus(subs > 0
@@ -1196,8 +1215,17 @@ public class MainActivity extends Activity {
             int fw = videoFrame.getWidth(), fh = videoFrame.getHeight();
             if (fw <= 0 || fh <= 0) return;
             float ratio = (float) videoW / videoH;
-            int w = fw, h = Math.round(fw / ratio);
-            if (h > fh) { h = fh; w = Math.round(fh * ratio); }
+            int w, h;
+            if (fullscreen) {
+                // v3.4: tela cheia preenche a tela (cover): escala pela
+                // maior dimensão e corta o excesso no centro — sem as
+                // barras pretas laterais do print do Gus.
+                float scale = Math.max((float) fw / videoW, (float) fh / videoH);
+                w = Math.round(videoW * scale); h = Math.round(videoH * scale);
+            } else {
+                w = fw; h = Math.round(fw / ratio);
+                if (h > fh) { h = fh; w = Math.round(fh * ratio); }
+            }
             if (videoSurface != null) {
                 FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
                 videoSurface.setLayoutParams(lp);
@@ -1213,9 +1241,12 @@ public class MainActivity extends Activity {
      *  mesmo canal. Só desiste depois de 12 tentativas seguidas. */
     void scheduleLiveReconnect(String motivo) {
         if (currentCh == null || currentCh.type != TYPE_LIVE) return;
+        if (reconnectPending) return; // ENDED e erro juntos = uma reconexão só
+        reconnectPending = true;
         if (retryTask != null) handler.removeCallbacks(retryTask);
         liveReconnects++;
         if (liveReconnects > 12) {
+            reconnectPending = false;
             markHealth(currentCh, 2);
             showStatus("Transmissão caiu e não voltou. Tenta de novo ou troca a fonte em Qualidade.", ERR, false);
             setControlsVisible(true);
@@ -1232,14 +1263,17 @@ public class MainActivity extends Activity {
                 + (trocaFonte ? ", trocando de fonte" : "") + ")");
         final Ch alvo = currentCh;
         retryTask = () -> {
+            reconnectPending = false;
             if (currentCh != alvo) return;
             if (trocaFonte) {
+                // variantsOf já ordena: com sinal > HLS (.m3u8) > resto.
+                // Troca pra melhor fonte diferente da atual, não pra próxima
+                // da fila (que podia ser justamente a pior).
                 List<Ch> vars = variantsOf(alvo);
                 if (vars.size() > 1) {
-                    int idx = 0;
-                    for (int i = 0; i < vars.size(); i++)
-                        if (vars.get(i).url.equals(alvo.url)) idx = i;
-                    Ch next = vars.get((idx + 1) % vars.size());
+                    Ch next = null;
+                    for (Ch v : vars) if (!v.url.equals(alvo.url)) { next = v; break; }
+                    if (next == null) next = alvo;
                     next.variants = vars.size();
                     next.fav = alvo.fav;
                     currentCh = next;
@@ -1260,6 +1294,7 @@ public class MainActivity extends Activity {
         currentCh = null;
         retryCount = 0;
         liveReconnects = 0;
+        reconnectPending = false;
         if (retryBtn != null) retryBtn.setVisibility(View.GONE);
         if (player != null) player.stop();
         caption.setText(""); caption.setVisibility(View.GONE); if (subtitleView != null) subtitleView.setCues(null);
@@ -1284,6 +1319,35 @@ public class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         adjustVideoSize();
         adjustIconRow();
+        applyOverlayScale();
+    }
+
+    /** v3.4: em paisagem/tela cheia o overlay encolhe — no print do Gus
+     *  os círculos dos ícones estavam enormes sobre o vídeo. */
+    void applyOverlayScale() {
+        boolean land = fullscreen || getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+        int center = land ? 44 : 56, play = land ? 60 : 76, iconH = land ? 44 : 52;
+        if (prevBtn != null) prevBtn.setLayoutParams(lp(dp(center), dp(center)));
+        if (nextBtn != null) nextBtn.setLayoutParams(lp(dp(center), dp(center)));
+        if (playPauseBtn != null) {
+            LinearLayout.LayoutParams p = lp(dp(play), dp(play));
+            p.leftMargin = dp(land ? 20 : 28); p.rightMargin = dp(land ? 20 : 28);
+            playPauseBtn.setLayoutParams(p);
+        }
+        if (overlayIconBtns != null)
+            for (ImageButton b : overlayIconBtns) {
+                LinearLayout.LayoutParams bp = lpW(0, dp(iconH), 1);
+                bp.leftMargin = dp(2);
+                b.setLayoutParams(bp);
+                b.setMinimumHeight(dp(iconH));
+            }
+        if (overlayTop != null)
+            overlayTop.setPadding(dp(land ? 20 : 16), dp(land ? 8 : 12),
+                    dp(land ? 20 : 16), dp(4));
+        if (overlayBottom != null)
+            overlayBottom.setPadding(dp(land ? 20 : 14), dp(2), dp(land ? 20 : 14), dp(land ? 6 : 10));
+        if (playerTitle != null) playerTitle.setTextSize(land ? 16 : 18);
     }
 
     /** Fileira de ícones: em paisagem/tela larga não estica os botões;
@@ -1293,7 +1357,7 @@ public class MainActivity extends Activity {
         iconRowView.post(() -> {
             int wDp = (int) (iconRowView.getWidth()
                     / getResources().getDisplayMetrics().density);
-            int pad = Math.max(0, (wDp - 380) / 2);
+            int pad = Math.max(0, (wDp - 420) / 2);
             iconRowView.setPadding(dp(pad), 0, dp(pad), 0);
         });
     }
@@ -1413,6 +1477,9 @@ public class MainActivity extends Activity {
             fsBtn.setContentDescription(fullscreen ? "Sair da tela cheia" : "Tela cheia");
         }
         pokeControls();
+        root.setBackgroundColor(fullscreen ? Color.BLACK : BG);
+        if (videoFrame != null) videoFrame.setBackgroundColor(Color.BLACK);
+        applyOverlayScale();
         root.setPadding(fullscreen ? 0 : dp(10), fullscreen ? 0 : dp(6),
                 fullscreen ? 0 : dp(10), fullscreen ? 0 : dp(4));
         handler.postDelayed(this::adjustVideoSize, 250);
@@ -2297,22 +2364,33 @@ public class MainActivity extends Activity {
         }
         backfillRunning = true;
         final long startRowid = checkpoint;
-        if (full && checkpoint > 0)
-            log("Unificando variantes: retomando do checkpoint (rowid " + checkpoint
-                    + "), faltam " + pending + " itens");
-        new Thread(() -> {
+        final long total = pending;
+        log("Unificando variantes: " + total + " itens pendentes"
+                + (full && checkpoint > 0 ? " (retomando do rowid " + checkpoint + ")" : ""));
+        Thread t = new Thread(() -> {
             long done = 0, changed = 0, lastRowid = startRowid, lastLog = 0;
             try {
                 SQLiteStatement upd = db.compileStatement(
                         "UPDATE channels SET type=?, base_key=?, season=?, episode=? WHERE url=?");
-                while (true) {
+                // v3.4: cursor por rowid SEMPRE (full e incremental). Antes,
+                // no modo incremental, linhas com base_key='' que continuavam
+                // '' após classificar (nome vazio) eram relidas pra sempre:
+                // "400000/20 itens" queimando CPU/IO durante o vídeo e
+                // derrubando o ao vivo. Com cursor, cada linha é visitada
+                // no máximo uma vez e o laço termina.
+                while (done <= total) {
+                    // Não compete com o vídeo: enquanto toca, espera.
+                    while (player != null && player.isPlaying()
+                            && currentCh != null) {
+                        try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+                    }
                     List<Ch> batch = new ArrayList<>();
                     List<Object[]> old = new ArrayList<>();
                     String sql = full
-                            ? "SELECT rowid,name,grp,url,type,base_key,season,episode FROM channels WHERE rowid>? ORDER BY rowid LIMIT 20000"
-                            : "SELECT rowid,name,grp,url,type,base_key,season,episode FROM channels WHERE base_key IS NULL OR base_key='' LIMIT 20000";
+                            ? "SELECT rowid,name,grp,url,type,base_key,season,episode FROM channels WHERE rowid>? ORDER BY rowid LIMIT 5000"
+                            : "SELECT rowid,name,grp,url,type,base_key,season,episode FROM channels WHERE (base_key IS NULL OR base_key='') AND rowid>? ORDER BY rowid LIMIT 5000";
                     try (Cursor cur = db.rawQuery(sql,
-                            full ? new String[]{String.valueOf(lastRowid)} : null)) {
+                            new String[]{String.valueOf(lastRowid)})) {
                         while (cur.moveToNext()) {
                             lastRowid = cur.getLong(0);
                             batch.add(new Ch(cur.getString(1), cur.getString(2), cur.getString(3)));
@@ -2330,7 +2408,7 @@ public class MainActivity extends Activity {
                             Object[] o = old.get(i);
                             if ((Integer) o[0] == c.type && o[1].equals(c.baseKey)
                                     && (Integer) o[2] == c.season && (Integer) o[3] == c.episode)
-                                continue; // já estava certo: não grava
+                                continue;
                             upd.clearBindings();
                             upd.bindLong(1, c.type); upd.bindString(2, c.baseKey);
                             upd.bindLong(3, c.season); upd.bindLong(4, c.episode);
@@ -2341,26 +2419,28 @@ public class MainActivity extends Activity {
                         db.setTransactionSuccessful();
                     } finally { db.endTransaction(); }
                     done += batch.size();
-                    // checkpoint DEPOIS do lote gravado, síncrono: fechar o
-                    // app aqui não perde o progresso nem recomeça do zero.
                     if (full) prefs.edit().putLong("baseKeyV31Rowid", lastRowid).commit();
-                    if (done - lastLog >= 50000) {
+                    if (done - lastLog >= 50000 || done >= total) {
                         lastLog = done;
-                        log("Unificando variantes: " + done + "/" + pending + " itens…");
+                        log("Unificando variantes: " + Math.min(done, total)
+                                + "/" + total + " itens…");
                     }
+                    try { Thread.sleep(30); } catch (InterruptedException e) { return; }
                 }
                 upd.close();
                 if (full) prefs.edit().putBoolean("baseKeyV31", true)
                         .remove("baseKeyV31Rowid").commit();
                 countCache.clear(); totalDirty = true;
                 log("Classificação: " + done + " itens conferidos, " + changed
-                        + " atualizados (variantes unificadas; não roda de novo)");
+                        + " atualizados (variantes unificadas; terminou, não roda de novo)");
                 runOnUiThread(() -> refresh());
             } catch (Exception e) {
                 log("Classificação: ERRO " + e + " (feitos " + done
                         + "; retoma do checkpoint na próxima abertura)");
             } finally { backfillRunning = false; }
-        }).start();
+        });
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
     }
 
     long dbCount(String sql, String[] args) {
@@ -2468,7 +2548,10 @@ public class MainActivity extends Activity {
                 "SELECT c.name,c.grp,c.url,c.lang,c.country,c.logo,COALESCE(h.health,0) "
                 + "FROM channels c LEFT JOIN health h ON h.url=c.url "
                 + "WHERE c.type=? AND c.base_key=? "
-                + "ORDER BY (COALESCE(h.health,0)=1) DESC, (COALESCE(h.health,0)=2) ASC, c.rowid",
+                // v3.4: HLS (.m3u8) antes de .ts progressivo — segmentado
+                // aguenta soluço de rede sem declarar fim da transmissão.
+                + "ORDER BY (COALESCE(h.health,0)=1) DESC, (COALESCE(h.health,0)=2) ASC, "
+                + "(c.url LIKE '%.m3u8%') DESC, c.rowid",
                 new String[]{String.valueOf(c.type), c.baseKey})) {
             while (cur.moveToNext()) {
                 Ch v = new Ch(cur.getString(0), cur.getString(1), cur.getString(2));
@@ -4173,10 +4256,17 @@ public class MainActivity extends Activity {
         classifyInto(c);
         if (c.type == TYPE_LIVE && c.variants > 1) {
             List<Ch> vars = variantsOf(c);
-            if (!vars.isEmpty() && vars.get(0).health == 1) {
+            if (!vars.isEmpty()) {
                 Ch best = vars.get(0);
-                best.variants = vars.size();
-                c = best;
+                boolean curHls = c.url != null && c.url.contains(".m3u8");
+                boolean bestHls = best.url != null && best.url.contains(".m3u8");
+                // melhor fonte = com sinal confirmado, ou HLS quando a
+                // escolhida é .ts e existe variante HLS sem sinal ruim
+                if (best.health == 1 || (bestHls && !curHls && best.health != 2)) {
+                    best.variants = vars.size();
+                    best.fav = c.fav;
+                    c = best;
+                }
             }
         }
         saveProgress(true);
@@ -4184,6 +4274,7 @@ public class MainActivity extends Activity {
         currentPos = pos;
         retryCount = 0;
         liveReconnects = 0;
+        reconnectPending = false;
         if (retryTask != null) handler.removeCallbacks(retryTask);
         nowPlaying.setText("▶ " + c.name);
         if (playerTitle != null) playerTitle.setText(c.name);

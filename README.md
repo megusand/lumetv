@@ -143,3 +143,17 @@ vez para `libs/`, que fica fora do repositório).
   no fim; fechar no meio = minutos de novo nos 290 mil). Agora tem
   checkpoint por rowid com commit síncrono a cada lote de 20 mil, só
   grava linha que mudou e retoma de onde parou.
+
+## v3.4 (31/12/2026)
+- BUG GRAVE corrigido: a unificação incremental relia pra sempre as
+  linhas com nome vazio (base_key continuava '' após classificar;
+  log "400000/20 itens"), queimando CPU/IO durante o vídeo e
+  derrubando o ao vivo. Agora: chave reserva única por URL pra nome
+  vazio, cursor por rowid em todo modo (cada linha uma vez, termina),
+  lote menor, prioridade mínima e PAUSA enquanto vídeo toca.
+- Ao vivo: buffer de volta aos valores estáveis pré-v3.3 (o gigante
+  30s/120s/64MB derrubava .ts em STATE_ENDED); contador de reconexão
+  só zera após 30s estável (sem churn); ENDED+erro não duplicam;
+  prefere variante HLS (.m3u8) e troca pra melhor fonte, não pra próxima.
+- Tela cheia preenche a tela (cover, sem barras laterais) e o overlay
+  encolhe em paisagem (ícones menores, margens seguras).

@@ -27,3 +27,8 @@ comum não traz grade; o app mostra o que a lista informa.
 
 Build: `bash build.sh` (baixa Media3 1.4.1 do Google Maven na primeira
 vez para `libs/`, que fica fora do repositório).
+
+## v1.7 (31/12/2026)
+- Layout compacto p/ fonte grande: header curto, navegação inferior, chips em rolagem horizontal, controles do player em ícones numa linha (≥48dp, sem quebra de palavra).
+- Legenda via SubtitleView (Media3 UI) + reserva, log de cues.
+- Excluir canais sem sinal (botão com contagem/confirmação; favoritos protegidos) + opção automática após teste.

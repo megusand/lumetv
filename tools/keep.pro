@@ -1,0 +1,14 @@
+-keep class br.gus.playerm3u.** { *; }
+-keep class com.google.android.gms.cast.** { *; }
+-keep class com.google.android.gms.common.** { *; }
+-keep class com.google.android.gms.internal.cast.** { *; }
+-keep class com.google.android.gms.internal.common.** { *; }
+-keep class androidx.media3.** { *; }
+-keep class androidx.mediarouter.** { *; }
+-keep class androidx.media.** { *; }
+-keep class * extends android.app.Activity { *; }
+-keep class * extends android.app.Service { *; }
+-keep class * extends android.content.BroadcastReceiver { *; }
+-keep class * extends android.content.ContentProvider { *; }
+-keepattributes Signature,Exceptions,InnerClasses,EnclosingMethod
+-dontwarn **

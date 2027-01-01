@@ -125,7 +125,10 @@ CAST_PKGS="androidx.appcompat:androidx.appcompat.resources:androidx.arch.core:an
 find "$SRC/java" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 CP="$AJ:$(echo "$LIBS"/jars/*.jar | tr ' ' ':')"
 javac -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d "$OUT/classes" @"$OUT/sources.txt"
-"$BT/d8" --lib "$AJ" --min-api 26 --output "$OUT/dex" \
+# R8 (v3.9): sem shrink o APK com Cast passa de 6,5 MB e o b64 não cabe
+# no push do GitHub (413). Keep rules em tools/keep.pro.
+java -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 --release --min-api 26 \
+  --lib "$AJ" --pg-conf tools/keep.pro --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class') "$LIBS"/jars/*.jar
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
 (cd "$OUT/dex" && zip -q ../unsigned.apk classes*.dex)

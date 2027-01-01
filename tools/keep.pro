@@ -12,3 +12,13 @@
 -keep class * extends android.content.ContentProvider { *; }
 -keepattributes Signature,Exceptions,InnerClasses,EnclosingMethod
 -dontwarn **
+
+# v3.10: nao ofuscar (Cast/GMS/AndroidX usam reflexao e nomes em manifesto)
+-dontobfuscate
+-keep class com.google.android.gms.** { *; }
+-keep class com.google.android.datatransport.** { *; }
+-keep class com.google.firebase.** { *; }
+-keep class androidx.mediarouter.** { *; }
+-keep class androidx.media.** { *; }
+-keep class * implements android.os.Parcelable { public static final ** CREATOR; }
+-keepattributes *Annotation*,Signature,Exceptions,InnerClasses,EnclosingMethod

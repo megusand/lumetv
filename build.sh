@@ -37,22 +37,23 @@ fetch_jar annotation "https://dl.google.com/dl/android/maven2/androidx/annotatio
 # Versões = as declaradas no POM do cast-framework 22.0.0 (mínimas testadas
 # pelo Google). Sem isso: NoClassDefFoundError igual ao PlayerView na v1.8.
 CAST_DEPS="
-androidx.appcompat appcompat 1.0.0
+androidx.appcompat appcompat 1.1.0
+androidx.appcompat appcompat-resources 1.2.0
 androidx.arch.core core-runtime 2.0.0
 androidx.asynclayoutinflater asynclayoutinflater 1.0.0
 androidx.coordinatorlayout coordinatorlayout 1.0.0
-androidx.core core 1.0.0
+androidx.core core 1.10.1
 androidx.cursoradapter cursoradapter 1.0.0
 androidx.customview customview 1.0.0
 androidx.documentfile documentfile 1.0.0
 androidx.drawerlayout drawerlayout 1.0.0
-androidx.fragment fragment 1.0.0
+androidx.fragment fragment 1.1.0
 androidx.interpolator interpolator 1.0.0
 androidx.legacy legacy-support-core-ui 1.0.0
 androidx.legacy legacy-support-core-utils 1.0.0
 androidx.lifecycle lifecycle-livedata 2.0.0
 androidx.lifecycle lifecycle-livedata-core 2.0.0
-androidx.lifecycle lifecycle-runtime 2.0.0
+androidx.lifecycle lifecycle-runtime 2.3.1
 androidx.lifecycle lifecycle-viewmodel 2.0.0
 androidx.loader loader 1.0.0
 androidx.localbroadcastmanager localbroadcastmanager 1.0.0
@@ -63,9 +64,9 @@ androidx.print print 1.0.0
 androidx.recyclerview recyclerview 1.1.0
 androidx.slidingpanelayout slidingpanelayout 1.0.0
 androidx.swiperefreshlayout swiperefreshlayout 1.0.0
-androidx.vectordrawable vectordrawable 1.0.0
-androidx.vectordrawable vectordrawable-animated 1.0.0
-androidx.versionedparcelable versionedparcelable 1.0.0
+androidx.vectordrawable vectordrawable 1.1.0
+androidx.vectordrawable vectordrawable-animated 1.1.0
+androidx.versionedparcelable versionedparcelable 1.1.1
 androidx.viewpager viewpager 1.0.0
 com.google.android.datatransport transport-api 3.0.0
 com.google.android.datatransport transport-backend-cct 3.1.3
@@ -84,7 +85,7 @@ echo "$CAST_DEPS" | while read -r grp name ver; do
 done
 fetch_jar arch-core-common "https://dl.google.com/dl/android/maven2/androidx/arch/core/core-common/2.0.0/core-common-2.0.0.jar"
 fetch_jar concurrent-futures "https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures/1.1.0/concurrent-futures-1.1.0.jar"
-fetch_jar lifecycle-common "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-common/2.0.0/lifecycle-common-2.0.0.jar"
+fetch_jar lifecycle-common "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-common/2.3.1/lifecycle-common-2.3.1.jar"
 fetch_jar firebase-encoders "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders/17.0.0/firebase-encoders-17.0.0.jar"
 fetch_jar firebase-encoders-proto "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders-proto/16.0.0/firebase-encoders-proto-16.0.0.jar"
 
@@ -107,7 +108,6 @@ cp -r "$LIBS/res-exoplayer/"* "$OUT/res-merged/"
 CAST_PKGS=""
 echo "$CAST_DEPS" | while read -r grp name ver; do
   [ -n "$name" ] || continue
-  [ "$name" = "appcompat-resources" ] && continue # res duplicado do appcompat
   if unzip -l "$LIBS/$name.aar" 'res/*' >/dev/null 2>&1; then
     rm -rf "$OUT/tmp-aar"; mkdir -p "$OUT/tmp-aar"
     unzip -oq "$LIBS/$name.aar" 'res/*' -d "$OUT/tmp-aar" || true
@@ -121,14 +121,18 @@ CAST_PKGS="androidx.appcompat:androidx.appcompat.resources:androidx.arch.core:an
 "$BT/aapt2" link --auto-add-overlay -c en,pt -o "$OUT/base.apk" -I "$AJ" --manifest "$SRC/AndroidManifest.xml" \
   -A "$SRC/assets" --java "$OUT/gen" \
   --extra-packages "androidx.media3.exoplayer:androidx.media3.ui:$CAST_PKGS" \
-  "$OUT/res-zips/core.zip" "$OUT/res-zips/appcompat.zip" "$OUT/res-zips/coordinatorlayout.zip" "$OUT/res-zips/media.zip" "$OUT/res-zips/mediarouter.zip" "$OUT/res-zips/play-services-basement.zip" "$OUT/res-zips/play-services-base.zip" "$OUT/res-zips/play-services-cast.zip" "$OUT/res-zips/play-services-cast-framework.zip" "$OUT/res-zips/recyclerview.zip" "$OUT/res-zips/app.zip"
+  "$OUT/res-zips/core.zip" "$OUT/res-zips/appcompat.zip" "$OUT/res-zips/appcompat-resources.zip" "$OUT/res-zips/coordinatorlayout.zip" "$OUT/res-zips/media.zip" "$OUT/res-zips/mediarouter.zip" "$OUT/res-zips/play-services-basement.zip" "$OUT/res-zips/play-services-base.zip" "$OUT/res-zips/play-services-cast.zip" "$OUT/res-zips/play-services-cast-framework.zip" "$OUT/res-zips/recyclerview.zip" "$OUT/res-zips/app.zip"
 find "$SRC/java" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 CP="$AJ:$(echo "$LIBS"/jars/*.jar | tr ' ' ':')"
 javac -encoding UTF-8 -source 17 -target 17 -cp "$CP" -d "$OUT/classes" @"$OUT/sources.txt"
 # R8 (v3.9): sem shrink o APK com Cast passa de 6,5 MB e o b64 não cabe
 # no push do GitHub (413). Keep rules em tools/keep.pro.
+# v3.10: regras consumer dos AARs (Cast/AndroidX) — ignorar isso quebrava
+# reflexão/proto em runtime. Sem ofuscar: nome de classe é contrato.
+: > "$OUT/consumer.pro"
+for aar in "$LIBS"/*.aar; do unzip -p "$aar" proguard.txt >> "$OUT/consumer.pro" 2>/dev/null || true; echo >> "$OUT/consumer.pro"; done
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 --release --min-api 26 \
-  --lib "$AJ" --pg-conf tools/keep.pro --output "$OUT/dex" \
+  --lib "$AJ" --pg-conf tools/keep.pro --pg-conf "$OUT/consumer.pro" --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class') "$LIBS"/jars/*.jar
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
 (cd "$OUT/dex" && zip -q ../unsigned.apk classes*.dex)

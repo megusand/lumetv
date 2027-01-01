@@ -55,8 +55,8 @@ import com.google.android.gms.common.images.WebImage;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.9";
-    static final int VERSION_CODE = 23;
+    static final String VERSION = "3.10";
+    static final int VERSION_CODE = 24;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -465,7 +465,7 @@ public class MainActivity extends Activity {
     // v3.9 Chromecast (SDK oficial, Default Media Receiver CC1AD845)
     CastContext castContext; MediaRouter mediaRouter; MediaRouteSelector castSelector;
     CastSession castSession; String castDeviceName = ""; boolean castLoading = false;
-    final MediaRouter.Callback castRouteCb = new MediaRouter.Callback() {};
+    MediaRouter.Callback castRouteCb; // v3.10: criado preguiçoso no initCast, nunca no construtor
     int aspectMode = 0; // v3.5: 0=Ajustar (nada cortado) 1=Preencher 2=Esticar
     Button fsExitBtn;
     SeekBar seekBar; TextView timeCur, timeLeft; boolean seeking = false;
@@ -713,7 +713,7 @@ public class MainActivity extends Activity {
         try { if (totalChannels == 0) goNav(4); else goNav(0); }
         catch (Exception e) { log("Abertura: navegação inicial falhou: " + e); try { show(pageChannels); } catch (Exception ignored) {} }
         try { refresh(); } catch (Exception e) { log("Abertura: refresh falhou: " + e); }
-        try { initCast(); } catch (Exception e) { log("Cast: init falhou: " + e); }
+        // v3.10: Cast NÃO inicia na abertura (quebrou a v3.9); só ao tocar no botão Cast
         try { checkUpdates(false); } catch (Exception e) { log("Abertura: checagem de atualização falhou: " + e); }
     }
 
@@ -4746,7 +4746,12 @@ public class MainActivity extends Activity {
     }
 
     // ---------- v3.9 Chromecast ----------
+    boolean castInitTried = false;
     void initCast() {
+        if (castContext != null || castInitTried) return;
+        castInitTried = true;
+        try {
+        if (castRouteCb == null) castRouteCb = new MediaRouter.Callback() {};
         castContext = CastContext.getSharedInstance(this);
         mediaRouter = MediaRouter.getInstance(this);
         castSelector = new MediaRouteSelector.Builder()
@@ -4792,9 +4797,15 @@ public class MainActivity extends Activity {
         if (cur != null && cur.isConnected()) onCastConnected(cur);
         log("Cast: SDK pronto (receiver padrão CC1AD845, sem registro)");
         syncCastUi();
+        } catch (Throwable e) {
+            // v3.10: Error (NoClassDefFound/Verify) não é Exception; Cast nunca derruba o app
+            castContext = null; castSession = null;
+            log("Cast: init falhou (app segue sem Cast): " + e);
+            try { toast("Chromecast indisponível neste aparelho"); } catch (Throwable ignored) {}
+        }
     }
 
-    boolean isCasting() { return castSession != null && castSession.isConnected(); }
+    boolean isCasting() { try { return castSession != null && castSession.isConnected(); } catch (Throwable e) { return false; } }
 
     void onCastConnected(CastSession s) {
         castSession = s;
@@ -4973,6 +4984,8 @@ public class MainActivity extends Activity {
     }
 
     void castDialog() {
+        try { initCast(); } catch (Throwable e) { log("Cast: dialog init falhou: "+e); }
+        if (castContext == null) { toast("Chromecast indisponível neste aparelho"); return; }
         if (castContext == null || mediaRouter == null) {
             try { initCast(); } catch (Exception e) {
                 new AlertDialog.Builder(this).setTitle("Chromecast")

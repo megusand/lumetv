@@ -1,1 +1,6 @@
-{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "v3.12 Cast ao vivo mais confiavel: canal .ts sempre vira HLS antes de enviar pra TV (inclusive classificado como filme pelo grupo), receiver recusou tenta de novo 3x, sessao que cai sozinha reconecta e recarrega o canal, tela acordada transmitindo.", "versionCode": 26, "versionName": "3.12"}
+{
+  "apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64",
+  "notes": "v3.13 Addons genericos no padrao Stremio (cole a URL do manifest, nenhum embutido): catalogos em fileiras de posteres, busca, episodios e fontes tocando no player/Cast. Design novo: Home em fileiras horizontais (Continuar, Filmes, Series, Ao vivo BR, Minha Lista), icones vetoriais na navegacao, wordmark LumeTV, posteres maiores sem card pesado, espacamento premium preto/branco/vermelho.",
+  "versionCode": 27,
+  "versionName": "3.13"
+}

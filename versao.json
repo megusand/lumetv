@@ -1,6 +1,6 @@
 {
   "apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64",
-  "notes": "v3.13 Addons genericos no padrao Stremio (cole a URL do manifest, nenhum embutido): catalogos em fileiras de posteres, busca, episodios e fontes tocando no player/Cast. Design novo: Home em fileiras horizontais (Continuar, Filmes, Series, Ao vivo BR, Minha Lista), icones vetoriais na navegacao, wordmark LumeTV, posteres maiores sem card pesado, espacamento premium preto/branco/vermelho.",
-  "versionCode": 27,
-  "versionName": "3.13"
+  "notes": "v3.14 Addon: aceita link stremio://, sem manifest.json e sem esquema. Visual aprovado no Estudio Visual: destaque #E50914 fundo #080808 poster 104 player Home 300 espacamento 12 canto 14 fonte 16 densidade espacosa.",
+  "versionCode": 28,
+  "versionName": "3.14"
 }

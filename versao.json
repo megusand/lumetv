@@ -1,1 +1,1 @@
-{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "Player em retrato na proporcao do video.", "versionCode": 22, "versionName": "3.8"}
+{"apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64", "notes": "v3.9 Chromecast (SDK oficial, receiver padrao) + player retrato 16:9 da v3.8. Botao Cast no topo e no player, seletor de TV, play/pause/seek/volume, posicao sincronizada. Ao vivo .ts tenta HLS.", "versionCode": 23, "versionName": "3.9"}

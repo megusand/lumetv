@@ -1,6 +1,6 @@
 {
   "apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64",
-  "notes": "v3.14 Addon: aceita link stremio://, sem manifest.json e sem esquema. Visual aprovado no Estudio Visual: destaque #E50914 fundo #080808 poster 104 player Home 300 espacamento 12 canto 14 fonte 16 densidade espacosa.",
-  "versionCode": 28,
-  "versionName": "3.14"
+  "notes": "v3.15 Addons: aceita addon so de stream (sem catalogo) e busca fontes em todos os addons; segurar poster na Home busca fontes pra item da biblioteca. Catalogo vazio agora explica motivo, log detalhado e tentar de novo.",
+  "versionCode": 29,
+  "versionName": "3.15"
 }

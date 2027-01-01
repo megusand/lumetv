@@ -224,3 +224,12 @@ vez para `libs/`, que fica fora do repositório).
 - Visual aprovado pelo Gus no Estúdio Visual: destaque #E50914,
   fundo #080808, pôster 104, player da Home 300 (retrato),
   espaçamento 12, canto 14, fonte base 16, densidade espaçosa.
+
+## v3.16 — sem addons, listas que se atualizam
+- Addons removidos por decisão do usuário (página, atalho, busca de
+  fontes e segurar pôster). Nada de addon embutido/indicado.
+- Listas importadas por URL ficam guardadas no aparelho; botão
+  "Atualizar listas salvas" em Configurações e checagem automática
+  1x/dia ao abrir reimportam somando e deduplicando por link do
+  canal, sem apagar favoritos. Log mostra lidos/novos/já existiam
+  por lista (link mascarado).

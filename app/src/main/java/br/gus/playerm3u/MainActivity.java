@@ -55,8 +55,8 @@ import com.google.android.gms.common.images.WebImage;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.15";
-    static final int VERSION_CODE = 29;
+    static final String VERSION = "3.16";
+    static final int VERSION_CODE = 30;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -448,7 +448,7 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
 
     LinearLayout root, content, pageChannels, pageInsert, pagePlayer, pageLogs;
-    ScrollView pageAddons; LinearLayout addonBox; TextView addonStatus; EditText addonUrlIn, addonSearchIn;
+    Button refreshListsBtn; TextView savedListsStatus; boolean refreshingLists=false;
     ScrollView homeRowsScroll; LinearLayout homeRows; long homeRowsAt = 0;
     Button tabPlayer, tabChannels, tabInsert, tabLogs, tabLive, tabMyList;
     int navDest = 1; // v3.6: 0 Home 1 Biblioteca 2 Ao vivo 3 Minha Lista 4 Configurações
@@ -686,7 +686,6 @@ public class MainActivity extends Activity {
         buildChannels();
         buildInsert();
         buildLogs();
-        buildAddons();
         // Navegação inferior fixa: ícone+rótulo curto, uma linha, altura fixa
         LinearLayout tabs = new LinearLayout(this);
         tabsBar = tabs;
@@ -743,6 +742,7 @@ public class MainActivity extends Activity {
         try { refresh(); } catch (Exception e) { log("Abertura: refresh falhou: " + e); }
         // v3.10: Cast NÃO inicia na abertura (quebrou a v3.9); só ao tocar no botão Cast
         try { checkUpdates(false); } catch (Exception e) { log("Abertura: checagem de atualização falhou: " + e); }
+        try { maybeAutoRefreshLists(); } catch (Exception e) { log("Abertura: listas salvas falhou: " + e); }
     }
 
     /** v3.6: navegação nas 5 seções; cada destino configura o filtro
@@ -762,10 +762,9 @@ public class MainActivity extends Activity {
         pageChannels.setVisibility(p == pageChannels ? View.VISIBLE : View.GONE);
         insertScroll.setVisibility(p == pageInsert ? View.VISIBLE : View.GONE);
         pageLogs.setVisibility(p == pageLogs ? View.VISIBLE : View.GONE);
-        if (pageAddons != null) pageAddons.setVisibility(p == pageAddons ? View.VISIBLE : View.GONE);
         // microinteração sutil: fade curto da página que entra
         View entering = p == pagePlayer ? pagePlayer : p == pageChannels ? pageChannels
-                : p == pageInsert ? insertScroll : p == pageAddons ? pageAddons : pageLogs;
+                : p == pageInsert ? insertScroll : pageLogs;
         if (entering != null && !fullscreen) {
             entering.setAlpha(0.35f);
             entering.animate().alpha(1f).setDuration(160).start();
@@ -846,14 +845,13 @@ public class MainActivity extends Activity {
         homeScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout homeRow = new LinearLayout(this);
         String[][] shortcuts = {{"Ao vivo", "2"}, {"Filmes", "5"}, {"Séries", "6"},
-                {"On Demand", "7"}, {"Minha Lista", "3"}, {"Biblioteca", "1"}, {"Addons", "8"}};
+                {"On Demand", "7"}, {"Minha Lista", "3"}, {"Biblioteca", "1"}};
         for (String[] sc : shortcuts) {
             Button b = btn(sc[0], false);
             b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
             b.setEllipsize(null);
             final int code = Integer.parseInt(sc[1]);
             b.setOnClickListener(v -> {
-                if (code == 8) { show(pageAddons); refreshAddonPage(); return; }
                 if (code <= 3) { goNav(code); return; }
                 navDest = 1; favOnly = false; seriesKey = null; seriesName = null;
                 selType = code == 5 ? 1 : code == 6 ? 2 : 3;
@@ -3465,6 +3463,14 @@ public class MainActivity extends Activity {
         fetchBtn = btn("⬇ Carregar lista do link", true);
         fetchBtn.setOnClickListener(v -> importFromUrl(urlIn.getText().toString().trim()));
         pageInsert.addView(fetchBtn, lpM(-1, -2, 10));
+        // v3.16: listas importadas por URL ficam guardadas e podem ser
+        // atualizadas (botão + checagem automática 1x/dia ao abrir).
+        refreshListsBtn = btn("↻ Atualizar listas salvas", false);
+        refreshListsBtn.setOnClickListener(v -> refreshSavedLists(true));
+        pageInsert.addView(refreshListsBtn, lpM(-1, -2, 8));
+        savedListsStatus = tv("", 14, MUTED);
+        pageInsert.addView(savedListsStatus, lpM(-1, -2, 6));
+        updateSavedListsUi();
 
         progress = new ProgressBar(this);
         progress.setVisibility(View.GONE);
@@ -3584,15 +3590,6 @@ public class MainActivity extends Activity {
             log("Sem sinal: exclusão automática após teste " + (checked ? "LIGADA" : "desligada"));
         });
         pageInsert.addView(autoRemoveBox, lpM(-1, -2, 14));
-
-        TextView addonH = tv("Addons", 19, TEXT);
-        addonH.setTypeface(null, Typeface.BOLD);
-        pageInsert.addView(addonH, lpM(-1, -2, 18));
-        pageInsert.addView(tv("Addons no padrão Stremio que você mesmo adiciona pela URL do "
-                + "manifest. Nenhum addon vem embutido ou indicado pelo LumeTV.", 15, MUTED));
-        Button addonsBtn = btn("Abrir addons", false);
-        addonsBtn.setOnClickListener(v -> { show(pageAddons); refreshAddonPage(); });
-        pageInsert.addView(addonsBtn, lpM(-1, -2, 8));
 
         updateBtn = btn("Procurar atualizações", false);
         updateBtn.setOnClickListener(v -> checkUpdates(true));
@@ -3741,6 +3738,7 @@ public class MainActivity extends Activity {
             cancelImportBtn.setText("⏹ Cancelar importação (parcial fica salvo)");
         }
         fetchBtn.setEnabled(!busy);
+        if (refreshListsBtn != null) refreshListsBtn.setEnabled(!busy && !refreshingLists);
         fetchBtn.setText(busy ? "Carregando…" : "⬇ Carregar lista do link");
         if (msg != null) setInsertStatus(msg, MUTED);
     }
@@ -3799,6 +3797,111 @@ public class MainActivity extends Activity {
 
     // ---------- Importação ----------
 
+
+    // ---------- v3.16 listas salvas / atualização automática ----------
+    // Só URLs que o próprio usuário importou por link. Reimportar soma
+    // e deduplica por URL do canal (ImportSession), favoritos ficam.
+    java.util.List<String> loadSavedLists() {
+        java.util.List<String> out = new ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(prefs.getString("savedLists", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                String u = a.optString(i, "");
+                if (!u.isEmpty() && !out.contains(u)) out.add(u);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+    void rememberSavedList(String url) {
+        if (url == null || url.isEmpty()) return;
+        java.util.List<String> all = loadSavedLists();
+        if (!all.contains(url)) {
+            all.add(url);
+            JSONArray a = new JSONArray();
+            for (String u : all) a.put(u);
+            prefs.edit().putString("savedLists", a.toString()).apply();
+            log("Listas salvas: link guardado pra atualização (" + all.size() + " no total): " + maskUrl(url));
+        }
+        prefs.edit().putLong("savedListsCheckedAt", System.currentTimeMillis()).apply();
+        runOnUiThread(this::updateSavedListsUi);
+    }
+    void updateSavedListsUi() {
+        if (savedListsStatus == null) return;
+        int n = loadSavedLists().size();
+        long at = prefs.getLong("savedListsCheckedAt", 0);
+        String when = at == 0 ? "nunca" : new java.text.SimpleDateFormat("dd/MM HH:mm", Locale.ROOT)
+                .format(new java.util.Date(at));
+        savedListsStatus.setText(n == 0
+                ? "Nenhuma lista por link guardada ainda. Importa uma pelo link acima e ela fica salva pra atualizar sozinha (1x/dia ao abrir)."
+                : n + (n == 1 ? " lista guardada" : " listas guardadas")
+                        + " pra atualização automática (1x/dia ao abrir). Última checagem: " + when + ".");
+        if (refreshListsBtn != null) {
+            refreshListsBtn.setEnabled(n > 0 && !refreshingLists);
+            refreshListsBtn.setText(refreshingLists ? "Atualizando listas…" : "↻ Atualizar listas salvas");
+        }
+    }
+    void maybeAutoRefreshLists() {
+        if (loadSavedLists().isEmpty()) return;
+        long last = prefs.getLong("savedListsCheckedAt", 0);
+        if (System.currentTimeMillis() - last < 24L * 60 * 60 * 1000) {
+            log("Listas salvas: checagem automática pulada (última há menos de 24h)");
+            return;
+        }
+        log("Listas salvas: checagem automática diária ao abrir");
+        refreshSavedLists(false);
+    }
+    void refreshSavedLists(boolean manual) {
+        java.util.List<String> urls = loadSavedLists();
+        if (urls.isEmpty()) {
+            if (manual) toast("Nenhuma lista por link guardada ainda");
+            updateSavedListsUi(); return;
+        }
+        if (refreshingLists) { if (manual) toast("Já estou atualizando as listas…"); return; }
+        refreshingLists = true; importCancelled = false;
+        updateSavedListsUi();
+        if (manual) setInsertStatus("Atualizando " + urls.size() + " lista(s) salva(s)…", MUTED);
+        log("Listas salvas: atualizando " + urls.size() + " lista(s)" + (manual ? " (manual)" : " (automático)"));
+        new Thread(() -> {
+            long novosTotal = 0, parsedTotal = 0; int ok = 0, fail = 0;
+            for (String url : urls) {
+                // sempre somando/dedupe, sem filtro de nomes e sem substituir
+                ImportSession session = new ImportSession(false, null);
+                try {
+                    ParseResult r = downloadParse(url, session);
+                    if (r.hlsStream && r.extinf == 0 && session.parsed == 0) {
+                        session.onChannel(new Ch(guessName(url, 1), "Direto", url));
+                    }
+                    session.finish();
+                    ok++; novosTotal += session.novos; parsedTotal += session.parsed;
+                    log("Listas salvas: " + maskUrl(url) + " — " + session.parsed
+                            + " canais lidos, " + session.novos + " novos, "
+                            + session.existentes + " já existiam");
+                } catch (Exception e) {
+                    try { session.finish(); } catch (Exception ignored) {}
+                    fail++;
+                    log("Listas salvas: ERRO em " + maskUrl(url) + ": " + humanError(e)
+                            + (session.parsed > 0 ? " (parcial de " + session.parsed + " mantido)" : ""));
+                }
+            }
+            prefs.edit().putLong("savedListsCheckedAt", System.currentTimeMillis()).apply();
+            final long novosF = novosTotal, parsedF = parsedTotal;
+            final int okF = ok, failF = fail;
+            log("Listas salvas: atualização terminou — " + okF + " ok, " + failF
+                    + " com erro, " + parsedF + " canais lidos, " + novosF + " novos");
+            runOnUiThread(() -> {
+                refreshingLists = false;
+                groupBarSignature = ""; invalidateCounts(); refresh(); refreshHomeRows(true);
+                updateSavedListsUi();
+                if (manual || novosF > 0) {
+                    setInsertStatus("✅ Listas atualizadas: " + novosF + " canal(is) novo(s) de "
+                            + parsedF + " lidos" + (failF > 0 ? "; " + failF + " lista(s) com erro (ver Logs)" : "")
+                            + ". Favoritos mantidos.", failF > 0 ? WARN : OK);
+                    if (novosF > 0) toast(novosF + " canal(is) novo(s) nas listas");
+                }
+            });
+        }).start();
+    }
+
     void importFromUrl(String u) {
         if (u.isEmpty()) { setInsertStatus("Cola um link primeiro ", WARN); return; }
         if (!ensureNameFilterReady()) return;
@@ -3849,6 +3952,7 @@ public class MainActivity extends Activity {
                 }
                 session.finish();
                 final ParseResult fr = r;
+                if (session.parsed > 0) rememberSavedList(url);
                 runOnUiThread(() -> { setBusy(false, null); finishImport(fr, session, fr.firstContent, "link", false); });
             } catch (ImportCancelled e) {
                 session.finish();
@@ -5473,536 +5577,6 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    // ---------- v3.13 Addons (protocolo Stremio, genérico) ----------
-    // O usuário cola a URL do manifest; nenhum addon embutido/indicado.
-    // manifest.json -> catalogs[]; /catalog/{type}/{id}.json;
-    // /catalog/{type}/{id}/search={q}.json; /meta/{type}/{id}.json;
-    // /stream/{type}/{id}.json. Stream com url toca no player/Cast.
-    JSONArray loadAddons() {
-        try { return new JSONArray(prefs.getString("addons", "[]")); }
-        catch (Exception e) { return new JSONArray(); }
-    }
-    void saveAddons(JSONArray a) { prefs.edit().putString("addons", a.toString()).apply(); }
-
-    String fetchText(String url) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(12000); c.setReadTimeout(20000);
-        c.setRequestProperty("User-Agent", "LumeTV v" + VERSION);
-        c.setRequestProperty("Accept", "application/json");
-        int code = c.getResponseCode();
-        if (code < 200 || code >= 400) { c.disconnect(); throw new IOException("HTTP " + code); }
-        String body = new String(readAllBytes(c.getInputStream(), 8 * 1024 * 1024), "UTF-8");
-        c.disconnect();
-        return body;
-    }
-    static String enc(String s) {
-        try { return URLEncoder.encode(s, "UTF-8").replace("+", "%20"); }
-        catch (Exception e) { return s; }
-    }
-
-    void buildAddons() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(0, 0, 0, dp(24));
-        pageAddons = new ScrollView(this);
-        pageAddons.addView(page);
-        content.addView(pageAddons, lpW(-1, 0, 1));
-        TextView h = tv("Addons", 28, TEXT);
-        h.setTypeface(null, Typeface.BOLD); h.setLetterSpacing(-0.02f);
-        page.addView(h);
-        page.addView(tv("Cole a URL do manifest de um addon no padrão Stremio. "
-                + "O LumeTV só conversa com o addon que você adicionar — "
-                + "nenhum vem embutido ou indicado.", 14, MUTED));
-        addonUrlIn = et("stremio://… ou https://…/manifest.json");
-        addonUrlIn.setSingleLine(true);
-        addonUrlIn.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
-        page.addView(addonUrlIn, lpM(-1, -2, 10));
-        Button add = btn("Adicionar addon", true);
-        add.setOnClickListener(v -> addAddon(addonUrlIn.getText().toString().trim()));
-        page.addView(add, lpM(-1, -2, 8));
-        LinearLayout searchRow = new LinearLayout(this);
-        addonSearchIn = et("Buscar nos addons…");
-        addonSearchIn.setSingleLine(true);
-        searchRow.addView(addonSearchIn, lpW(0, -2, 1));
-        Button go = btn("Buscar", false);
-        LinearLayout.LayoutParams gp = lp(-2, -2); gp.leftMargin = dp(8);
-        go.setOnClickListener(v -> searchAddons(addonSearchIn.getText().toString().trim()));
-        searchRow.addView(go, gp);
-        page.addView(searchRow, lpM(-1, -2, 14));
-        addonStatus = tv("", 14, MUTED);
-        page.addView(addonStatus, lpM(-1, -2, 6));
-        addonBox = new LinearLayout(this);
-        addonBox.setOrientation(LinearLayout.VERTICAL);
-        page.addView(addonBox);
-    }
-
-    // v3.14: aceita o link do jeito que ele circula — stremio://host/...,
-    // https://host/.../manifest.json, sem manifest, sem esquema, com
-    // espaço/aspas em volta. Normaliza pra base https sem /manifest.json.
-    static String normalizeAddonBase(String raw) {
-        if (raw == null) return "";
-        String u = raw.trim();
-        while (u.length() > 1 && ((u.startsWith("\"") && u.endsWith("\""))
-                || (u.startsWith("'") && u.endsWith("'"))
-                || (u.startsWith("<") && u.endsWith(">"))))
-            u = u.substring(1, u.length() - 1).trim();
-        u = u.replaceAll("\\s+", "");
-        String low = u.toLowerCase(Locale.ROOT);
-        if (low.startsWith("stremio://")) u = "https://" + u.substring(10);
-        else if (low.startsWith("stremio:")) u = "https://" + u.substring(8).replaceFirst("^/+", "");
-        else if (u.startsWith("//")) u = "https:" + u;
-        else if (!low.startsWith("http://") && !low.startsWith("https://")) u = "https://" + u;
-        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
-        low = u.toLowerCase(Locale.ROOT);
-        if (low.endsWith("/manifest.json")) u = u.substring(0, u.length() - 14);
-        else if (low.endsWith("/manifest")) u = u.substring(0, u.length() - 9);
-        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
-        return u;
-    }
-
-    void addAddon(String raw) {
-        String base = normalizeAddonBase(raw);
-        if (base.isEmpty() || base.equals("https://")) {
-            toast("Cola a URL do manifest primeiro"); return;
-        }
-        final String fbase = base;
-        addonStatus.setText("Lendo manifest…");
-        new Thread(() -> {
-            try {
-                JSONObject man = new JSONObject(fetchText(fbase + "/manifest.json"));
-                String name = man.optString("name", "Addon");
-                JSONArray cats = man.optJSONArray("catalogs");
-                if (cats == null) cats = new JSONArray();
-                // v3.15: addon só de stream (sem catálogo) é válido no
-                // protocolo — ele entra na busca de fontes de itens da
-                // biblioteca e de catálogos de outros addons.
-                JSONArray resources = man.optJSONArray("resources");
-                boolean hasStream = manifestHasResource(man, "stream");
-                if (cats.length() == 0 && !hasStream)
-                    throw new IOException("manifest sem catálogos e sem stream");
-                JSONArray all = loadAddons();
-                for (int i = 0; i < all.length(); i++)
-                    if (fbase.equals(all.getJSONObject(i).optString("base")))
-                        throw new IOException("esse addon já está adicionado");
-                JSONObject entry = new JSONObject();
-                entry.put("base", fbase); entry.put("name", name);
-                entry.put("catalogs", cats.toString());
-                entry.put("resources", resources == null ? "[]" : resources.toString());
-                entry.put("types", man.optJSONArray("types") == null ? "[]"
-                        : man.optJSONArray("types").toString());
-                entry.put("idPrefixes", man.optJSONArray("idPrefixes") == null ? "[]"
-                        : man.optJSONArray("idPrefixes").toString());
-                entry.put("streamOnly", cats.length() == 0);
-                all.put(entry); saveAddons(all);
-                log("Addon adicionado: " + name + " (" + cats.length() + " catálogos"
-                        + (cats.length() == 0 ? ", só fontes/stream" : "") + ") "
-                        + maskUrl(fbase));
-                runOnUiThread(() -> { addonUrlIn.setText(""); refreshAddonPage(); });
-            } catch (Exception e) {
-                log("Addon: erro ao adicionar: " + e.getMessage());
-                runOnUiThread(() -> addonStatus.setText(
-                        "Não consegui ler esse manifest: " + e.getMessage()));
-            }
-        }).start();
-    }
-
-    // resources do manifest: ["stream", {"name":"catalog","types":[...],
-    // "idPrefixes":[...]}] — as duas formas existem no protocolo.
-    static boolean manifestHasResource(JSONObject man, String want) {
-        JSONArray r = man.optJSONArray("resources");
-        if (r == null) return false;
-        for (int i = 0; i < r.length(); i++) {
-            Object o = r.opt(i);
-            if (o instanceof String && want.equals(o)) return true;
-            if (o instanceof JSONObject && want.equals(((JSONObject) o).optString("name")))
-                return true;
-        }
-        return false;
-    }
-    // Addon salvo serve pra buscar stream deste type/id?
-    static boolean addonServesStream(JSONObject a, String type, String id) {
-        try {
-            JSONArray r = new JSONArray(a.optString("resources", "[]"));
-            if (r.length() == 0) return true; // legado v3.13/14: tenta
-            for (int i = 0; i < r.length(); i++) {
-                Object o = r.opt(i);
-                if (o instanceof String) { if ("stream".equals(o)) return true; continue; }
-                if (!(o instanceof JSONObject)) continue;
-                JSONObject ro = (JSONObject) o;
-                if (!"stream".equals(ro.optString("name"))) continue;
-                JSONArray types = ro.optJSONArray("types");
-                if (types != null && types.length() > 0) {
-                    boolean ok = false;
-                    for (int j = 0; j < types.length(); j++)
-                        if (type.equals(types.optString(j))) ok = true;
-                    if (!ok) continue;
-                }
-                JSONArray pre = ro.optJSONArray("idPrefixes");
-                if (pre != null && pre.length() > 0 && id != null) {
-                    boolean ok = false;
-                    for (int j = 0; j < pre.length(); j++)
-                        if (id.startsWith(pre.optString(j))) ok = true;
-                    if (!ok) continue;
-                }
-                return true;
-            }
-        } catch (Exception ignored) { return true; }
-        return false;
-    }
-
-    void refreshAddonPage() {
-        if (addonBox == null) return;
-        addonBox.removeAllViews();
-        JSONArray all = loadAddons();
-        if (all.length() == 0) {
-            addonStatus.setText("Nenhum addon ainda. Adiciona um pela URL do manifest.");
-            return;
-        }
-        addonStatus.setText(all.length() + (all.length() == 1 ? " addon" : " addons"));
-        for (int i = 0; i < all.length(); i++) {
-            try {
-                JSONObject a = all.getJSONObject(i);
-                final int idx = i;
-                LinearLayout head = new LinearLayout(this);
-                head.setGravity(Gravity.CENTER_VERTICAL);
-                TextView t = tv(a.optString("name", "Addon"), 20, TEXT);
-                t.setTypeface(null, Typeface.BOLD);
-                head.addView(t, lpW(0, -2, 1));
-                Button rm = btn("Remover", false);
-                rm.setTextColor(ACCENT_SOFT);
-                rm.setOnClickListener(v -> {
-                    JSONArray cur = loadAddons(); JSONArray next = new JSONArray();
-                    for (int j = 0; j < cur.length(); j++)
-                        if (j != idx) next.put(cur.opt(j));
-                    saveAddons(next); refreshAddonPage();
-                });
-                head.addView(rm);
-                addonBox.addView(head, lpM(-1, -2, 16));
-                JSONArray cats = new JSONArray(a.optString("catalogs", "[]"));
-                if (cats.length() == 0) {
-                    addonBox.addView(tv("Só fontes (stream): sem catálogo próprio. "
-                            + "Entra na busca de fontes ao abrir um filme/série "
-                            + "de outro addon ou da tua biblioteca (segura o pôster).",
-                            13, MUTED), lpM(-1, -2, 4));
-                }
-                for (int c = 0; c < Math.min(cats.length(), 6); c++) {
-                    JSONObject cat = cats.getJSONObject(c);
-                    String type = cat.optString("type", "movie");
-                    String id = cat.optString("id", "");
-                    String cname = cat.optString("name", id);
-                    if (id.isEmpty()) continue;
-                    LinearLayout rowBox = posterRow(cname + "  •  " + typeLabelAddon(type));
-                    addonBox.addView(rowBox);
-                    LinearLayout strip = (LinearLayout) rowBox.getTag();
-                    // Catálogo que exige busca (extra search isRequired)
-                    // volta vazio sem termo: avisa em vez de "Vazio." seco.
-                    if (catalogRequiresSearch(cat)) {
-                        strip.removeAllViews();
-                        strip.addView(tv("Este catálogo só responde com busca — "
-                                + "usa o campo Buscar nos addons acima.", 13, MUTED));
-                        log("Addon catálogo " + a.optString("name") + "/" + id
-                                + ": exige extra search, não carregado sem termo");
-                        continue;
-                    }
-                    String url = a.optString("base") + "/catalog/" + enc(type)
-                            + "/" + enc(id) + ".json";
-                    loadAddonCatalog(a, type, url, strip);
-                }
-            } catch (Exception e) { log("Addon: página: " + e); }
-        }
-    }
-    static String typeLabelAddon(String t) {
-        return "series".equals(t) ? "Séries" : "channel".equals(t) || "tv".equals(t)
-                ? "Canais" : "Filmes";
-    }
-
-    static boolean catalogRequiresSearch(JSONObject cat) {
-        JSONArray extra = cat.optJSONArray("extra");
-        if (extra == null) return false;
-        for (int i = 0; i < extra.length(); i++) {
-            JSONObject e = extra.optJSONObject(i);
-            if (e != null && "search".equals(e.optString("name"))
-                    && e.optBoolean("isRequired", false)) return true;
-        }
-        return false;
-    }
-
-    void loadAddonCatalog(JSONObject addon, String type, String url, LinearLayout strip) {
-        new Thread(() -> {
-            try {
-                String body = fetchText(url);
-                JSONObject res = new JSONObject(body);
-                JSONArray metas = res.optJSONArray("metas");
-                if (metas == null) metas = new JSONArray();
-                // v3.15: log detalhado pra diagnosticar catálogo vazio
-                // (FrostStream): status já virou exceção no fetchText;
-                // aqui bytes, chaves da resposta e contagem.
-                StringBuilder keys = new StringBuilder();
-                Iterator<String> it = res.keys();
-                while (it.hasNext()) { if (keys.length() > 0) keys.append(","); keys.append(it.next()); }
-                log("Addon catálogo " + addon.optString("name") + " " + maskUrl(url)
-                        + " bytes=" + body.length() + " metas=" + metas.length()
-                        + " chaves=[" + keys + "]");
-                final JSONArray fm = metas;
-                runOnUiThread(() -> {
-                    strip.removeAllViews();
-                    if (fm.length() == 0) {
-                        LinearLayout empty = new LinearLayout(this);
-                        empty.setOrientation(LinearLayout.VERTICAL);
-                        empty.addView(tv("Catálogo vazio: o addon respondeu sem itens "
-                                + "(pode exigir busca, configuração ou estar fora do ar). "
-                                + "Detalhe nos Logs.", 13, MUTED));
-                        Button retry = btn("Tentar de novo", false);
-                        retry.setOnClickListener(v -> {
-                            strip.removeAllViews();
-                            strip.addView(tv("Carregando…", 13, MUTED));
-                            loadAddonCatalog(addon, type, url, strip);
-                        });
-                        empty.addView(retry, lpM(-2, -2, 6));
-                        strip.addView(empty);
-                    }
-                    for (int i = 0; i < Math.min(fm.length(), 40); i++) {
-                        JSONObject m = fm.optJSONObject(i);
-                        if (m == null) continue;
-                        strip.addView(posterCard(m.optString("name", "?"),
-                                m.optString("poster", ""),
-                                m.optString("releaseInfo", m.optString("year", "")),
-                                v -> openAddonItem(addon, type, m)));
-                    }
-                });
-            } catch (Exception e) {
-                log("Addon catálogo erro " + addon.optString("name") + " "
-                        + maskUrl(url) + ": " + e);
-                runOnUiThread(() -> { strip.removeAllViews();
-                    LinearLayout errBox = new LinearLayout(this);
-                    errBox.setOrientation(LinearLayout.VERTICAL);
-                    errBox.addView(tv("Não carregou: " + e.getMessage(), 13, ERR));
-                    Button retry = btn("Tentar de novo", false);
-                    retry.setOnClickListener(v -> {
-                        strip.removeAllViews();
-                        strip.addView(tv("Carregando…", 13, MUTED));
-                        loadAddonCatalog(addon, type, url, strip);
-                    });
-                    errBox.addView(retry, lpM(-2, -2, 6));
-                    strip.addView(errBox); });
-            }
-        }).start();
-    }
-
-    void searchAddons(String q) {
-        if (q.isEmpty()) { refreshAddonPage(); return; }
-        JSONArray all = loadAddons();
-        if (all.length() == 0) { toast("Adiciona um addon primeiro"); return; }
-        addonBox.removeAllViews();
-        addonStatus.setText("Buscando “" + q + "”…");
-        for (int i = 0; i < all.length(); i++) {
-            try {
-                JSONObject a = all.getJSONObject(i);
-                JSONArray cats = new JSONArray(a.optString("catalogs", "[]"));
-                for (int c = 0; c < Math.min(cats.length(), 6); c++) {
-                    JSONObject cat = cats.getJSONObject(c);
-                    String type = cat.optString("type", "movie");
-                    String id = cat.optString("id", "");
-                    if (id.isEmpty()) continue;
-                    LinearLayout rowBox = posterRow(a.optString("name") + " — "
-                            + cat.optString("name", id));
-                    addonBox.addView(rowBox);
-                    String url = a.optString("base") + "/catalog/" + enc(type) + "/"
-                            + enc(id) + "/search=" + enc(q) + ".json";
-                    loadAddonCatalog(a, type, url, (LinearLayout) rowBox.getTag());
-                }
-            } catch (Exception ignored) {}
-        }
-    }
-
-    void openAddonItem(JSONObject addon, String type, JSONObject meta) {
-        String id = meta.optString("id", "");
-        String name = meta.optString("name", "?");
-        if ("series".equals(type)) {
-            addonStatus.setText("Carregando episódios de " + name + "…");
-            new Thread(() -> {
-                try {
-                    String url = addon.optString("base") + "/meta/series/" + enc(id) + ".json";
-                    JSONObject res = new JSONObject(fetchText(url));
-                    JSONObject m = res.optJSONObject("meta");
-                    JSONArray videos = m != null ? m.optJSONArray("videos") : null;
-                    runOnUiThread(() -> {
-                        addonStatus.setText("");
-                        if (videos == null || videos.length() == 0) {
-                            toast("Sem episódios nesse addon pra " + name); return;
-                        }
-                        String[] labels = new String[videos.length()];
-                        for (int i = 0; i < videos.length(); i++) {
-                            JSONObject ep = videos.optJSONObject(i);
-                            labels[i] = "T" + ep.optInt("season", 0) + " E"
-                                    + ep.optInt("episode", 0) + "  "
-                                    + ep.optString("title", ep.optString("name", ""));
-                        }
-                        new AlertDialog.Builder(this).setTitle(name)
-                                .setItems(labels, (d, w) -> {
-                                    JSONObject ep = videos.optJSONObject(w);
-                                    fetchAddonStreams(addon, "series",
-                                            ep.optString("id", ""),
-                                            name + " " + labels[w],
-                                            meta.optString("poster", ""));
-                                }).show();
-                    });
-                } catch (Exception e) {
-                    runOnUiThread(() -> addonStatus.setText("Erro: " + e.getMessage()));
-                }
-            }).start();
-        } else {
-            fetchAddonStreams(addon, type, id, name, meta.optString("poster", ""));
-        }
-    }
-
-    // v3.15: busca fontes em TODOS os addons de stream (inclui os só de
-    // stream, sem catálogo), não só no addon do catálogo de origem.
-    void fetchAddonStreams(JSONObject addon, String type, String id,
-                           String title, String poster) {
-        addonStatus.setText("Procurando fontes de " + title + "…");
-        toast("Procurando fontes de " + title + " nos addons…");
-        new Thread(() -> {
-            List<JSONObject> playable = new ArrayList<>();
-            List<String> labels = new ArrayList<>();
-            List<String> owners = new ArrayList<>();
-            int queried = 0, torrentOnly = 0;
-            JSONArray all = loadAddons();
-            // addon de origem primeiro, depois os demais
-            List<JSONObject> order = new ArrayList<>();
-            if (addon != null) order.add(addon);
-            for (int i = 0; i < all.length(); i++) {
-                JSONObject a = all.optJSONObject(i);
-                if (a == null) continue;
-                if (addon != null && a.optString("base").equals(addon.optString("base"))) continue;
-                order.add(a);
-            }
-            for (JSONObject a : order) {
-                if (!addonServesStream(a, type, id)) {
-                    log("Addon stream: " + a.optString("name") + " não serve "
-                            + type + "/" + id + " (resources/types/idPrefixes)");
-                    continue;
-                }
-                queried++;
-                try {
-                    String url = a.optString("base") + "/stream/" + enc(type)
-                            + "/" + enc(id) + ".json";
-                    JSONObject res = new JSONObject(fetchText(url));
-                    JSONArray streams = res.optJSONArray("streams");
-                    int n = streams == null ? 0 : streams.length();
-                    log("Addon stream " + a.optString("name") + " " + type + "/" + id
-                            + ": " + n + " fontes");
-                    for (int i = 0; i < n; i++) {
-                        JSONObject st = streams.optJSONObject(i);
-                        if (st == null) continue;
-                        String u = st.optString("url", "");
-                        if (u.isEmpty()) u = st.optString("externalUrl", "");
-                        if (u.isEmpty()) { torrentOnly++; continue; }
-                        playable.add(st); owners.add(a.optString("name", "Addon"));
-                        String lab = st.optString("name", "");
-                        String ttl = st.optString("title", st.optString("description", ""));
-                        labels.add(a.optString("name", "Addon") + " • "
-                                + (lab.isEmpty() ? "Fonte" : lab)
-                                + (ttl.isEmpty() ? "" : "\n" + ttl));
-                    }
-                } catch (Exception e) {
-                    log("Addon stream erro " + a.optString("name") + " "
-                            + type + "/" + id + ": " + e.getMessage());
-                }
-            }
-            final int fq = queried, ft = torrentOnly;
-            runOnUiThread(() -> {
-                addonStatus.setText("");
-                if (playable.isEmpty()) {
-                    toast(ft > 0 ? "Só fontes torrent — o LumeTV não toca torrent"
-                            : "Nenhuma fonte nos addons (" + fq + " consultados) pra " + title);
-                    return;
-                }
-                new AlertDialog.Builder(this).setTitle(title)
-                        .setItems(labels.toArray(new String[0]), (d, w) -> {
-                            JSONObject st = playable.get(w);
-                            String u = st.optString("url", "");
-                            if (u.isEmpty()) u = st.optString("externalUrl", "");
-                            Ch c = new Ch(title, owners.get(w), u);
-                            c.logo = poster;
-                            c.type = "series".equals(type) ? TYPE_SERIES
-                                    : "channel".equals(type) || "tv".equals(type)
-                                    ? TYPE_LIVE : TYPE_MOVIE;
-                            log("Addon stream: " + title + " via " + owners.get(w));
-                            play(c);
-                        }).show();
-            });
-        }).start();
-    }
-
-    // Item da biblioteca (M3U) não tem id de addon: resolve o id buscando
-    // o título nos catálogos dos addons e casando o nome; depois as fontes
-    // vêm de todos os addons de stream (inclui só-stream).
-    void searchAddonSourcesForLibrary(Ch c) {
-        if (c == null || c.type == TYPE_LIVE) {
-            toast("Fontes de addon são pra filme/série"); return;
-        }
-        JSONArray all = loadAddons();
-        if (all.length() == 0) { toast("Adiciona um addon primeiro (Configurações)"); return; }
-        String type = c.type == TYPE_SERIES ? "series" : "movie";
-        String title = c.type == TYPE_SERIES ? seriesTitle(c.name) : displayName(c);
-        int[] se = seasonEpisode(c.name);
-        toast("Identificando “" + title + "” nos addons…");
-        new Thread(() -> {
-            String bestId = null, bestPoster = c.logo; int bestScore = -1;
-            String want = Ch.norm(title).replaceAll("[^a-z0-9 ]", " ").trim();
-            for (int i = 0; i < all.length(); i++) {
-                JSONObject a = all.optJSONObject(i);
-                if (a == null) continue;
-                try {
-                    JSONArray cats = new JSONArray(a.optString("catalogs", "[]"));
-                    for (int k = 0; k < Math.min(cats.length(), 6); k++) {
-                        JSONObject cat = cats.optJSONObject(k);
-                        if (cat == null || !type.equals(cat.optString("type"))) continue;
-                        String cid = cat.optString("id", "");
-                        if (cid.isEmpty()) continue;
-                        String url = a.optString("base") + "/catalog/" + enc(type)
-                                + "/" + enc(cid) + "/search=" + enc(title) + ".json";
-                        JSONObject res = new JSONObject(fetchText(url));
-                        JSONArray metas = res.optJSONArray("metas");
-                        if (metas == null) continue;
-                        log("Addon identificar " + a.optString("name") + " busca “"
-                                + title + "”: " + metas.length() + " resultados");
-                        for (int m = 0; m < metas.length(); m++) {
-                            JSONObject meta = metas.optJSONObject(m);
-                            if (meta == null) continue;
-                            String got = Ch.norm(meta.optString("name", ""))
-                                    .replaceAll("[^a-z0-9 ]", " ").trim();
-                            int score = got.equals(want) ? 3
-                                    : got.startsWith(want) || want.startsWith(got) ? 2
-                                    : got.contains(want) || want.contains(got) ? 1 : 0;
-                            if (score > bestScore && !meta.optString("id", "").isEmpty()) {
-                                bestScore = score; bestId = meta.optString("id");
-                                if (!meta.optString("poster", "").isEmpty())
-                                    bestPoster = meta.optString("poster");
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    log("Addon identificar erro " + a.optString("name") + ": " + e.getMessage());
-                }
-            }
-            final String fid = bestId, fposter = bestPoster; final int fscore = bestScore;
-            runOnUiThread(() -> {
-                if (fid == null || fscore <= 0) {
-                    toast("Não identifiquei esse título nos catálogos dos addons");
-                    return;
-                }
-                String streamId = fid;
-                if ("series".equals(type) && se[0] > 0 && se[1] > 0
-                        && !fid.matches(".*:\\d+:\\d+$"))
-                    streamId = fid + ":" + se[0] + ":" + se[1];
-                log("Addon identificar: " + title + " -> " + streamId);
-                fetchAddonStreams(null, type, streamId, displayName(c), fposter);
-            });
-        }).start();
-    }
-
     // ---------- v3.13 pôsteres/fileiras ----------
     LinearLayout posterRow(String title) {
         LinearLayout box = new LinearLayout(this);
@@ -6097,9 +5671,6 @@ public class MainActivity extends Activity {
                     for (Ch c : items) {
                         View card = posterCard(displayName(c), c.logo,
                                 c.group, v -> play(c));
-                        card.setOnLongClickListener(v -> {
-                            searchAddonSourcesForLibrary(c); return true;
-                        });
                         strip.addView(card);
                     }
                     homeRows.addView(rowBox);

@@ -55,8 +55,8 @@ import com.google.android.gms.common.images.WebImage;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.13";
-    static final int VERSION_CODE = 27;
+    static final String VERSION = "3.14";
+    static final int VERSION_CODE = 28;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -73,6 +73,14 @@ public class MainActivity extends Activity {
     static final int OK = Color.rgb(74, 222, 128);
     static final int ERR = Color.rgb(248, 113, 113);
     static final int WARN = Color.rgb(251, 191, 36);
+    // Tokens aprovados pelo Gus no Estúdio Visual (v3.14): destaque
+    // #E50914, fundo #080808, pôster 104, player Home 300, espaçamento
+    // 12, canto 14, fonte base 16, densidade espaçosa.
+    static final int POSTER_W_DP = 104;
+    static final int HOME_PLAYER_H_DP = 300;
+    static final int SPACE_DP = 12;
+    static final int CORNER_DP = 14;
+    static final int BASE_FONT_SP = 16;
 
     static class Ch {
         String name, group, url, lang = "", country = "", logo = "", searchKey = "";
@@ -538,16 +546,16 @@ public class MainActivity extends Activity {
     Button btn(String t, boolean primary) {
         Button b = new Button(this);
         b.setText(t);
-        b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 14);
+        b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, BASE_FONT_SP);
         b.setSingleLine(true);
         b.setEllipsize(TextUtils.TruncateAt.END);
         b.setIncludeFontPadding(false);
         b.setTextColor(primary ? ON_ACCENT : TEXT);
         b.setTypeface(null, primary ? Typeface.BOLD : Typeface.NORMAL);
         b.setAllCaps(false);
-        b.setBackground(rounded(primary ? ACCENT : SURFACE2, 10));
+        b.setBackground(rounded(primary ? ACCENT : SURFACE2, CORNER_DP));
         b.setLetterSpacing(0.02f);
-        b.setPadding(dp(12), dp(8), dp(12), dp(8));
+        b.setPadding(dp(SPACE_DP), dp(SPACE_DP), dp(SPACE_DP), dp(SPACE_DP));
         b.setMinHeight(dp(44));
         b.setMinimumHeight(dp(44));
         return b;
@@ -866,7 +874,7 @@ public class MainActivity extends Activity {
         videoFrame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             if (r - l != orr - ol || b - t != ob - ot) adjustVideoSize();
         });
-        videoFrame.setBackground(rounded(Color.BLACK, 16));
+        videoFrame.setBackground(rounded(Color.BLACK, CORNER_DP));
         videoFrame.setClipToOutline(true);
         // SurfaceView + SubtitleView por cima (PlayerView puxa AndroidX ausente)
         videoSurface = new SurfaceView(this);
@@ -1087,7 +1095,7 @@ public class MainActivity extends Activity {
         videoFrame.setOnTouchListener((v, e) -> gd.onTouchEvent(e));
         // v3.8: em retrato o player tem altura da proporção do vídeo
         // (16:9 até saber o tamanho real), não estica pra tela toda.
-        pagePlayer.addView(videoFrame, lpM(-1, dp(220), 6));
+        pagePlayer.addView(videoFrame, lpM(-1, dp(HOME_PLAYER_H_DP), SPACE_DP));
         // v3.13 Home em fileiras horizontais de pôsteres (vibe catálogo)
         homeRows = new LinearLayout(this);
         homeRows.setOrientation(LinearLayout.VERTICAL);
@@ -1447,7 +1455,10 @@ public class MainActivity extends Activity {
         int vw = videoW > 0 ? videoW : 16, vh = videoH > 0 ? videoH : 9;
         if (!fullscreen && !inPip) {
             float ratio = Math.max(0.5f, Math.min(2.4f, (float) vw / vh));
-            int wantH = Math.round(fw / ratio);
+            // Estúdio Visual: player da Home em retrato = 300dp aprovados
+            boolean portrait = getResources().getConfiguration().orientation
+                    == android.content.res.Configuration.ORIENTATION_PORTRAIT;
+            int wantH = portrait ? dp(HOME_PLAYER_H_DP) : Math.round(fw / ratio);
             LinearLayout.LayoutParams clp =
                     (LinearLayout.LayoutParams) videoFrame.getLayoutParams();
             if (clp != null && (clp.weight != 0 || Math.abs(fh - wantH) > 2)) {
@@ -4357,7 +4368,7 @@ public class MainActivity extends Activity {
         boolean posterGrid = seriesKey == null && (selType == 1 || selType == 2 || selType == 3);
         int widthDp = (int) (getResources().getDisplayMetrics().widthPixels
                 / getResources().getDisplayMetrics().density);
-        int cols = posterGrid ? Math.max(3, Math.min(6, widthDp / 118)) : 1;
+        int cols = posterGrid ? Math.max(3, Math.min(6, widthDp / (POSTER_W_DP + SPACE_DP))) : 1;
         if (list.getNumColumns() != cols) list.setNumColumns(cols);
         String headLabel = seriesKey != null ? seriesName
                 : favOnly && navDest == 3 ? "Minha Lista"
@@ -4429,9 +4440,9 @@ public class MainActivity extends Activity {
                         row = new LinearLayout(MainActivity.this);
                         row.setOrientation(LinearLayout.VERTICAL);
                         row.setBackgroundColor(Color.TRANSPARENT);
-                        row.setPadding(dp(4), dp(4), dp(4), dp(12));
+                        row.setPadding(dp(6), dp(6), dp(6), dp(SPACE_DP));
                         FrameLayout logoBox = new FrameLayout(MainActivity.this);
-                        logoBox.setBackground(rounded(SURFACE2, 10));
+                        logoBox.setBackground(rounded(SURFACE2, CORNER_DP));
                         logoBox.setClipToOutline(true);
                         TextView letter = tv("?", 40, ACCENT);
                         letter.setTypeface(null, Typeface.BOLD);
@@ -4453,8 +4464,8 @@ public class MainActivity extends Activity {
                         check.setVisibility(View.GONE);
                         logoBox.addView(check, new FrameLayout.LayoutParams(
                                 -2, -2, Gravity.TOP | Gravity.START));
-                        row.addView(logoBox, lp(-1, dp(178)));
-                        TextView n = tv("", 15, TEXT);
+                        row.addView(logoBox, lp(-1, dp(POSTER_W_DP * 3 / 2)));
+                        TextView n = tv("", BASE_FONT_SP, TEXT);
                         n.setTypeface(null, Typeface.BOLD);
                         n.setPadding(0, dp(8), 0, 0);
                         n.setMaxLines(2);
@@ -5502,7 +5513,7 @@ public class MainActivity extends Activity {
         page.addView(tv("Cole a URL do manifest de um addon no padrão Stremio. "
                 + "O LumeTV só conversa com o addon que você adicionar — "
                 + "nenhum vem embutido ou indicado.", 14, MUTED));
-        addonUrlIn = et("https://…/manifest.json");
+        addonUrlIn = et("stremio://… ou https://…/manifest.json");
         addonUrlIn.setSingleLine(true);
         addonUrlIn.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         page.addView(addonUrlIn, lpM(-1, -2, 10));
@@ -5525,11 +5536,35 @@ public class MainActivity extends Activity {
         page.addView(addonBox);
     }
 
+    // v3.14: aceita o link do jeito que ele circula — stremio://host/...,
+    // https://host/.../manifest.json, sem manifest, sem esquema, com
+    // espaço/aspas em volta. Normaliza pra base https sem /manifest.json.
+    static String normalizeAddonBase(String raw) {
+        if (raw == null) return "";
+        String u = raw.trim();
+        while (u.length() > 1 && ((u.startsWith("\"") && u.endsWith("\""))
+                || (u.startsWith("'") && u.endsWith("'"))
+                || (u.startsWith("<") && u.endsWith(">"))))
+            u = u.substring(1, u.length() - 1).trim();
+        u = u.replaceAll("\\s+", "");
+        String low = u.toLowerCase(Locale.ROOT);
+        if (low.startsWith("stremio://")) u = "https://" + u.substring(10);
+        else if (low.startsWith("stremio:")) u = "https://" + u.substring(8).replaceFirst("^/+", "");
+        else if (u.startsWith("//")) u = "https:" + u;
+        else if (!low.startsWith("http://") && !low.startsWith("https://")) u = "https://" + u;
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        low = u.toLowerCase(Locale.ROOT);
+        if (low.endsWith("/manifest.json")) u = u.substring(0, u.length() - 14);
+        else if (low.endsWith("/manifest")) u = u.substring(0, u.length() - 9);
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        return u;
+    }
+
     void addAddon(String raw) {
-        if (raw.isEmpty()) { toast("Cola a URL do manifest primeiro"); return; }
-        String base = raw;
-        if (base.endsWith("/manifest.json")) base = base.substring(0, base.length() - 14);
-        if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        String base = normalizeAddonBase(raw);
+        if (base.isEmpty() || base.equals("https://")) {
+            toast("Cola a URL do manifest primeiro"); return;
+        }
         final String fbase = base;
         addonStatus.setText("Lendo manifest…");
         new Thread(() -> {
@@ -5778,7 +5813,7 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         FrameLayout art = new FrameLayout(this);
-        art.setBackground(rounded(SURFACE2, 10));
+        art.setBackground(rounded(SURFACE2, CORNER_DP));
         art.setClipToOutline(true);
         TextView letter = tv(name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT),
                 44, ACCENT);
@@ -5788,20 +5823,20 @@ public class MainActivity extends Activity {
         ImageView img = new ImageView(this);
         img.setScaleType(ImageView.ScaleType.CENTER_CROP);
         art.addView(img, new FrameLayout.LayoutParams(-1, -1));
-        card.addView(art, lp(dp(116), dp(174)));
-        TextView n = tv(name, 14, TEXT);
+        card.addView(art, lp(dp(POSTER_W_DP), dp(POSTER_W_DP * 3 / 2)));
+        TextView n = tv(name, BASE_FONT_SP, TEXT);
         n.setTypeface(null, Typeface.BOLD);
         n.setPadding(0, dp(6), 0, 0);
         n.setMaxLines(2); n.setEllipsize(TextUtils.TruncateAt.END);
-        card.addView(n, lp(dp(116), -2));
+        card.addView(n, lp(dp(POSTER_W_DP), -2));
         if (meta != null && !meta.isEmpty()) {
             TextView m = tv(meta, 12, MUTED);
             m.setPadding(0, dp(1), 0, 0);
             m.setSingleLine(true); m.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(m, lp(dp(116), -2));
+            card.addView(m, lp(dp(POSTER_W_DP), -2));
         }
-        LinearLayout.LayoutParams cp = lp(dp(116), -2);
-        cp.rightMargin = dp(12);
+        LinearLayout.LayoutParams cp = lp(dp(POSTER_W_DP), -2);
+        cp.rightMargin = dp(SPACE_DP);
         card.setLayoutParams(cp);
         card.setOnClickListener(click);
         loadLogo(img, letter, poster);

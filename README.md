@@ -217,3 +217,10 @@ vez para `libs/`, que fica fora do repositório).
 - Home em fileiras horizontais de pôsteres (Continuar assistindo,
   Filmes, Séries, Ao vivo no Brasil, Minha Lista), ícones vetoriais
   na navegação inferior, wordmark LumeTV, pôsteres maiores.
+
+## v3.14 — URL de addon do jeito que circula
+- Aceita `stremio://host/.../manifest.json` (convertido pra https),
+  URL sem `/manifest.json`, sem esquema e com espaços/aspas em volta.
+- Visual aprovado pelo Gus no Estúdio Visual: destaque #E50914,
+  fundo #080808, pôster 104, player da Home 300 (retrato),
+  espaçamento 12, canto 14, fonte base 16, densidade espaçosa.

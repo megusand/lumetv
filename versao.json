@@ -1,6 +1,6 @@
 {
   "apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64",
-  "notes": "v3.15 Addons: aceita addon so de stream (sem catalogo) e busca fontes em todos os addons; segurar poster na Home busca fontes pra item da biblioteca. Catalogo vazio agora explica motivo, log detalhado e tentar de novo.",
-  "versionCode": 29,
-  "versionName": "3.15"
+  "notes": "v3.16 Sem addons (removidos por agora). Listas importadas por link ficam guardadas e se atualizam: botao Atualizar listas salvas em Configuracoes e checagem automatica 1x/dia ao abrir, somando sem duplicar e sem apagar favoritos.",
+  "versionCode": 30,
+  "versionName": "3.16"
 }

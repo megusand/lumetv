@@ -55,8 +55,8 @@ import com.google.android.gms.common.images.WebImage;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.12";
-    static final int VERSION_CODE = 26;
+    static final String VERSION = "3.13";
+    static final int VERSION_CODE = 27;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -440,6 +440,8 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
 
     LinearLayout root, content, pageChannels, pageInsert, pagePlayer, pageLogs;
+    ScrollView pageAddons; LinearLayout addonBox; TextView addonStatus; EditText addonUrlIn, addonSearchIn;
+    ScrollView homeRowsScroll; LinearLayout homeRows; long homeRowsAt = 0;
     Button tabPlayer, tabChannels, tabInsert, tabLogs, tabLive, tabMyList;
     int navDest = 1; // v3.6: 0 Home 1 Biblioteca 2 Ao vivo 3 Minha Lista 4 Configurações
     GridView list;
@@ -543,7 +545,8 @@ public class MainActivity extends Activity {
         b.setTextColor(primary ? ON_ACCENT : TEXT);
         b.setTypeface(null, primary ? Typeface.BOLD : Typeface.NORMAL);
         b.setAllCaps(false);
-        b.setBackground(rounded(primary ? ACCENT : SURFACE2, 6));
+        b.setBackground(rounded(primary ? ACCENT : SURFACE2, 10));
+        b.setLetterSpacing(0.02f);
         b.setPadding(dp(12), dp(8), dp(12), dp(8));
         b.setMinHeight(dp(44));
         b.setMinimumHeight(dp(44));
@@ -562,10 +565,10 @@ public class MainActivity extends Activity {
     EditText et(String hint) {
         EditText e = new EditText(this);
         e.setHint(hint);
-        e.setHintTextColor(Color.rgb(110, 130, 160));
+        e.setHintTextColor(Color.rgb(125, 125, 125));
         e.setTextColor(TEXT);
         e.setTextSize(17);
-        e.setBackground(rounded(SURFACE, 6));
+        e.setBackground(rounded(SURFACE, 10));
         e.setPadding(dp(12), dp(10), dp(12), dp(10));
         return e;
     }
@@ -628,7 +631,7 @@ public class MainActivity extends Activity {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
-        root.setPadding(dp(10), dp(6), dp(10), dp(4));
+        root.setPadding(dp(14), dp(8), dp(14), dp(4));
         setContentView(root);
 
         // Header compacto (fonte grande do sistema não pode comer a tela)
@@ -637,11 +640,13 @@ public class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView mark = tv("▶", 15, ON_ACCENT);
         mark.setGravity(Gravity.CENTER);
-        mark.setBackground(rounded(ACCENT, 4));
+        mark.setBackground(rounded(ACCENT, 8));
         mark.setPadding(dp(8), dp(2), dp(8), dp(2));
         header.addView(mark);
-        TextView title = tv("  LumeTV", 22, ACCENT);
+        TextView title = tv("", 24, TEXT);
+        title.setText(android.text.Html.fromHtml("&nbsp;Lume<font color=\"#E50914\">TV</font>"));
         title.setTypeface(null, Typeface.BOLD);
+        title.setLetterSpacing(-0.02f);
         title.setSingleLine(true);
         header.addView(title);
         TextView ver = tv("  v" + VERSION, 12, ACCENT_SOFT);
@@ -673,6 +678,7 @@ public class MainActivity extends Activity {
         buildChannels();
         buildInsert();
         buildLogs();
+        buildAddons();
         // Navegação inferior fixa: ícone+rótulo curto, uma linha, altura fixa
         LinearLayout tabs = new LinearLayout(this);
         tabsBar = tabs;
@@ -686,17 +692,26 @@ public class MainActivity extends Activity {
         tabInsert = btn("Configurações", false);
         tabLogs = btn("Logs", false); // acessado dentro de Configurações
         Button[] allTabs = {tabPlayer, tabChannels, tabLive, tabMyList, tabInsert};
+        int[] navIcons = {R.drawable.ic_home, R.drawable.ic_library, R.drawable.ic_live,
+                R.drawable.ic_list, R.drawable.ic_settings};
+        for (int i = 0; i < allTabs.length; i++) {
+            allTabs[i].setCompoundDrawablesWithIntrinsicBounds(0, navIcons[i], 0, 0);
+            allTabs[i].setCompoundDrawablePadding(dp(2));
+        }
         tabs.setBackgroundColor(Color.BLACK);
         tabs.setPadding(0, dp(6), 0, dp(6));
         for (int i = 0; i < allTabs.length; i++) {
             allTabs[i].setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 11);
             allTabs[i].setEllipsize(null);
             allTabs[i].setPadding(dp(1), dp(2), dp(1), dp(2));
-            allTabs[i].setMinHeight(dp(52));
+            allTabs[i].setMinHeight(dp(60));
             allTabs[i].setBackgroundColor(Color.TRANSPARENT);
-            LinearLayout.LayoutParams p = lpW(0, dp(52), 1);
+            LinearLayout.LayoutParams p = lpW(0, dp(60), 1);
             tabs.addView(allTabs[i], p);
         }
+        View navDivider = new View(this);
+        navDivider.setBackgroundColor(SURFACE2);
+        root.addView(navDivider, lp(-1, 1));
         root.addView(tabs);
         tabPlayer.setOnClickListener(v -> goNav(0));
         tabChannels.setOnClickListener(v -> goNav(1));
@@ -729,7 +744,7 @@ public class MainActivity extends Activity {
         if (dest == 1) { selType = -1; favOnly = false; seriesKey = null; seriesName = null; }
         else if (dest == 2) { selType = 0; favOnly = false; seriesKey = null; seriesName = null; }
         else if (dest == 3) { selType = -1; favOnly = true; seriesKey = null; seriesName = null; }
-        if (dest == 0) show(pagePlayer);
+        if (dest == 0) { show(pagePlayer); refreshHomeRows(false); }
         else if (dest == 4) show(pageInsert);
         else { show(pageChannels); syncChips(); refresh(); }
     }
@@ -739,9 +754,10 @@ public class MainActivity extends Activity {
         pageChannels.setVisibility(p == pageChannels ? View.VISIBLE : View.GONE);
         insertScroll.setVisibility(p == pageInsert ? View.VISIBLE : View.GONE);
         pageLogs.setVisibility(p == pageLogs ? View.VISIBLE : View.GONE);
+        if (pageAddons != null) pageAddons.setVisibility(p == pageAddons ? View.VISIBLE : View.GONE);
         // microinteração sutil: fade curto da página que entra
         View entering = p == pagePlayer ? pagePlayer : p == pageChannels ? pageChannels
-                : p == pageInsert ? insertScroll : pageLogs;
+                : p == pageInsert ? insertScroll : p == pageAddons ? pageAddons : pageLogs;
         if (entering != null && !fullscreen) {
             entering.setAlpha(0.35f);
             entering.animate().alpha(1f).setDuration(160).start();
@@ -757,8 +773,8 @@ public class MainActivity extends Activity {
             tabs[i].setBackground(bg);
             tabs[i].setTextColor(sel ? TEXT : MUTED);
             tabs[i].setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
-            tabs[i].setCompoundDrawablesWithIntrinsicBounds(0, 0, 0,
-                    sel ? R.drawable.ic_nav_dot : 0);
+            tabs[i].setCompoundDrawableTintList(
+                    android.content.res.ColorStateList.valueOf(sel ? ACCENT : MUTED));
         }
     }
 
@@ -822,13 +838,14 @@ public class MainActivity extends Activity {
         homeScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout homeRow = new LinearLayout(this);
         String[][] shortcuts = {{"Ao vivo", "2"}, {"Filmes", "5"}, {"Séries", "6"},
-                {"On Demand", "7"}, {"Minha Lista", "3"}, {"Biblioteca", "1"}};
+                {"On Demand", "7"}, {"Minha Lista", "3"}, {"Biblioteca", "1"}, {"Addons", "8"}};
         for (String[] sc : shortcuts) {
             Button b = btn(sc[0], false);
             b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
             b.setEllipsize(null);
             final int code = Integer.parseInt(sc[1]);
             b.setOnClickListener(v -> {
+                if (code == 8) { show(pageAddons); refreshAddonPage(); return; }
                 if (code <= 3) { goNav(code); return; }
                 navDest = 1; favOnly = false; seriesKey = null; seriesName = null;
                 selType = code == 5 ? 1 : code == 6 ? 2 : 3;
@@ -1071,6 +1088,13 @@ public class MainActivity extends Activity {
         // v3.8: em retrato o player tem altura da proporção do vídeo
         // (16:9 até saber o tamanho real), não estica pra tela toda.
         pagePlayer.addView(videoFrame, lpM(-1, dp(220), 6));
+        // v3.13 Home em fileiras horizontais de pôsteres (vibe catálogo)
+        homeRows = new LinearLayout(this);
+        homeRows.setOrientation(LinearLayout.VERTICAL);
+        homeRowsScroll = new ScrollView(this);
+        homeRowsScroll.setVerticalScrollBarEnabled(false);
+        homeRowsScroll.addView(homeRows);
+        pagePlayer.addView(homeRowsScroll, lpW(-1, 0, 1));
     }
 
     ImageButton iconBtn(int res, String desc, int sizeDp, boolean primary) {
@@ -1645,11 +1669,12 @@ public class MainActivity extends Activity {
         if (homeTitleView != null) homeTitleView.setVisibility(vis);
         if (homeSubView != null) homeSubView.setVisibility(vis);
         if (homeScrollView != null) homeScrollView.setVisibility(vis);
+        if (homeRowsScroll != null) homeRowsScroll.setVisibility(vis);
         if (overlayControls != null)
             overlayControls.setVisibility(isInPip ? View.GONE : View.VISIBLE);
         if (caption != null && isInPip) caption.setVisibility(View.GONE);
-        root.setPadding(isInPip ? 0 : dp(10), isInPip ? 0 : dp(6),
-                isInPip ? 0 : dp(10), isInPip ? 0 : dp(4));
+        root.setPadding(isInPip ? 0 : dp(14), isInPip ? 0 : dp(8),
+                isInPip ? 0 : dp(14), isInPip ? 0 : dp(4));
         if (isInPip) {
             show(pagePlayer);
             handler.removeCallbacks(hideControlsTask);
@@ -1738,6 +1763,7 @@ public class MainActivity extends Activity {
         if (homeTitleView != null) homeTitleView.setVisibility(vis);
         if (homeSubView != null) homeSubView.setVisibility(vis);
         if (homeScrollView != null) homeScrollView.setVisibility(vis);
+        if (homeRowsScroll != null) homeRowsScroll.setVisibility(vis);
         setRequestedOrientation(fullscreen
                 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -3548,6 +3574,15 @@ public class MainActivity extends Activity {
         });
         pageInsert.addView(autoRemoveBox, lpM(-1, -2, 14));
 
+        TextView addonH = tv("Addons", 19, TEXT);
+        addonH.setTypeface(null, Typeface.BOLD);
+        pageInsert.addView(addonH, lpM(-1, -2, 18));
+        pageInsert.addView(tv("Addons no padrão Stremio que você mesmo adiciona pela URL do "
+                + "manifest. Nenhum addon vem embutido ou indicado pelo LumeTV.", 15, MUTED));
+        Button addonsBtn = btn("Abrir addons", false);
+        addonsBtn.setOnClickListener(v -> { show(pageAddons); refreshAddonPage(); });
+        pageInsert.addView(addonsBtn, lpM(-1, -2, 8));
+
         updateBtn = btn("Procurar atualizações", false);
         updateBtn.setOnClickListener(v -> checkUpdates(true));
         pageInsert.addView(updateBtn, lpM(-1, -2, 18));
@@ -4322,7 +4357,7 @@ public class MainActivity extends Activity {
         boolean posterGrid = seriesKey == null && (selType == 1 || selType == 2 || selType == 3);
         int widthDp = (int) (getResources().getDisplayMetrics().widthPixels
                 / getResources().getDisplayMetrics().density);
-        int cols = posterGrid ? Math.max(2, Math.min(6, widthDp / 130)) : 1;
+        int cols = posterGrid ? Math.max(3, Math.min(6, widthDp / 118)) : 1;
         if (list.getNumColumns() != cols) list.setNumColumns(cols);
         String headLabel = seriesKey != null ? seriesName
                 : favOnly && navDest == 3 ? "Minha Lista"
@@ -4393,10 +4428,11 @@ public class MainActivity extends Activity {
                         // pôster 2:3-ish: arte (tvg-logo) ou letra, título, meta
                         row = new LinearLayout(MainActivity.this);
                         row.setOrientation(LinearLayout.VERTICAL);
-                        row.setBackground(rounded(SURFACE, 8));
-                        row.setPadding(dp(8), dp(8), dp(8), dp(10));
+                        row.setBackgroundColor(Color.TRANSPARENT);
+                        row.setPadding(dp(4), dp(4), dp(4), dp(12));
                         FrameLayout logoBox = new FrameLayout(MainActivity.this);
-                        logoBox.setBackground(rounded(SURFACE2, 6));
+                        logoBox.setBackground(rounded(SURFACE2, 10));
+                        logoBox.setClipToOutline(true);
                         TextView letter = tv("?", 40, ACCENT);
                         letter.setTypeface(null, Typeface.BOLD);
                         letter.setGravity(Gravity.CENTER);
@@ -4417,7 +4453,7 @@ public class MainActivity extends Activity {
                         check.setVisibility(View.GONE);
                         logoBox.addView(check, new FrameLayout.LayoutParams(
                                 -2, -2, Gravity.TOP | Gravity.START));
-                        row.addView(logoBox, lp(-1, dp(170)));
+                        row.addView(logoBox, lp(-1, dp(178)));
                         TextView n = tv("", 15, TEXT);
                         n.setTypeface(null, Typeface.BOLD);
                         n.setPadding(0, dp(8), 0, 0);
@@ -5424,5 +5460,412 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> toast("Não consegui baixar a atualização. Confira a internet e tente de novo."));
             }
         }).start();
+    }
+
+    // ---------- v3.13 Addons (protocolo Stremio, genérico) ----------
+    // O usuário cola a URL do manifest; nenhum addon embutido/indicado.
+    // manifest.json -> catalogs[]; /catalog/{type}/{id}.json;
+    // /catalog/{type}/{id}/search={q}.json; /meta/{type}/{id}.json;
+    // /stream/{type}/{id}.json. Stream com url toca no player/Cast.
+    JSONArray loadAddons() {
+        try { return new JSONArray(prefs.getString("addons", "[]")); }
+        catch (Exception e) { return new JSONArray(); }
+    }
+    void saveAddons(JSONArray a) { prefs.edit().putString("addons", a.toString()).apply(); }
+
+    String fetchText(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(12000); c.setReadTimeout(20000);
+        c.setRequestProperty("User-Agent", "LumeTV v" + VERSION);
+        c.setRequestProperty("Accept", "application/json");
+        int code = c.getResponseCode();
+        if (code < 200 || code >= 400) { c.disconnect(); throw new IOException("HTTP " + code); }
+        String body = new String(readAllBytes(c.getInputStream(), 8 * 1024 * 1024), "UTF-8");
+        c.disconnect();
+        return body;
+    }
+    static String enc(String s) {
+        try { return URLEncoder.encode(s, "UTF-8").replace("+", "%20"); }
+        catch (Exception e) { return s; }
+    }
+
+    void buildAddons() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(0, 0, 0, dp(24));
+        pageAddons = new ScrollView(this);
+        pageAddons.addView(page);
+        content.addView(pageAddons, lpW(-1, 0, 1));
+        TextView h = tv("Addons", 28, TEXT);
+        h.setTypeface(null, Typeface.BOLD); h.setLetterSpacing(-0.02f);
+        page.addView(h);
+        page.addView(tv("Cole a URL do manifest de um addon no padrão Stremio. "
+                + "O LumeTV só conversa com o addon que você adicionar — "
+                + "nenhum vem embutido ou indicado.", 14, MUTED));
+        addonUrlIn = et("https://…/manifest.json");
+        addonUrlIn.setSingleLine(true);
+        addonUrlIn.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        page.addView(addonUrlIn, lpM(-1, -2, 10));
+        Button add = btn("Adicionar addon", true);
+        add.setOnClickListener(v -> addAddon(addonUrlIn.getText().toString().trim()));
+        page.addView(add, lpM(-1, -2, 8));
+        LinearLayout searchRow = new LinearLayout(this);
+        addonSearchIn = et("Buscar nos addons…");
+        addonSearchIn.setSingleLine(true);
+        searchRow.addView(addonSearchIn, lpW(0, -2, 1));
+        Button go = btn("Buscar", false);
+        LinearLayout.LayoutParams gp = lp(-2, -2); gp.leftMargin = dp(8);
+        go.setOnClickListener(v -> searchAddons(addonSearchIn.getText().toString().trim()));
+        searchRow.addView(go, gp);
+        page.addView(searchRow, lpM(-1, -2, 14));
+        addonStatus = tv("", 14, MUTED);
+        page.addView(addonStatus, lpM(-1, -2, 6));
+        addonBox = new LinearLayout(this);
+        addonBox.setOrientation(LinearLayout.VERTICAL);
+        page.addView(addonBox);
+    }
+
+    void addAddon(String raw) {
+        if (raw.isEmpty()) { toast("Cola a URL do manifest primeiro"); return; }
+        String base = raw;
+        if (base.endsWith("/manifest.json")) base = base.substring(0, base.length() - 14);
+        if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        final String fbase = base;
+        addonStatus.setText("Lendo manifest…");
+        new Thread(() -> {
+            try {
+                JSONObject man = new JSONObject(fetchText(fbase + "/manifest.json"));
+                String name = man.optString("name", "Addon");
+                JSONArray cats = man.optJSONArray("catalogs");
+                if (cats == null || cats.length() == 0)
+                    throw new IOException("manifest sem catálogos");
+                JSONArray all = loadAddons();
+                for (int i = 0; i < all.length(); i++)
+                    if (fbase.equals(all.getJSONObject(i).optString("base")))
+                        throw new IOException("esse addon já está adicionado");
+                JSONObject entry = new JSONObject();
+                entry.put("base", fbase); entry.put("name", name);
+                entry.put("catalogs", cats.toString());
+                all.put(entry); saveAddons(all);
+                log("Addon adicionado: " + name + " (" + cats.length() + " catálogos) "
+                        + maskUrl(fbase));
+                runOnUiThread(() -> { addonUrlIn.setText(""); refreshAddonPage(); });
+            } catch (Exception e) {
+                log("Addon: erro ao adicionar: " + e.getMessage());
+                runOnUiThread(() -> addonStatus.setText(
+                        "Não consegui ler esse manifest: " + e.getMessage()));
+            }
+        }).start();
+    }
+
+    void refreshAddonPage() {
+        if (addonBox == null) return;
+        addonBox.removeAllViews();
+        JSONArray all = loadAddons();
+        if (all.length() == 0) {
+            addonStatus.setText("Nenhum addon ainda. Adiciona um pela URL do manifest.");
+            return;
+        }
+        addonStatus.setText(all.length() + (all.length() == 1 ? " addon" : " addons"));
+        for (int i = 0; i < all.length(); i++) {
+            try {
+                JSONObject a = all.getJSONObject(i);
+                final int idx = i;
+                LinearLayout head = new LinearLayout(this);
+                head.setGravity(Gravity.CENTER_VERTICAL);
+                TextView t = tv(a.optString("name", "Addon"), 20, TEXT);
+                t.setTypeface(null, Typeface.BOLD);
+                head.addView(t, lpW(0, -2, 1));
+                Button rm = btn("Remover", false);
+                rm.setTextColor(ACCENT_SOFT);
+                rm.setOnClickListener(v -> {
+                    JSONArray cur = loadAddons(); JSONArray next = new JSONArray();
+                    for (int j = 0; j < cur.length(); j++)
+                        if (j != idx) next.put(cur.opt(j));
+                    saveAddons(next); refreshAddonPage();
+                });
+                head.addView(rm);
+                addonBox.addView(head, lpM(-1, -2, 16));
+                JSONArray cats = new JSONArray(a.optString("catalogs", "[]"));
+                for (int c = 0; c < Math.min(cats.length(), 6); c++) {
+                    JSONObject cat = cats.getJSONObject(c);
+                    String type = cat.optString("type", "movie");
+                    String id = cat.optString("id", "");
+                    String cname = cat.optString("name", id);
+                    if (id.isEmpty()) continue;
+                    LinearLayout rowBox = posterRow(cname + "  •  " + typeLabelAddon(type));
+                    addonBox.addView(rowBox);
+                    LinearLayout strip = (LinearLayout) rowBox.getTag();
+                    String url = a.optString("base") + "/catalog/" + enc(type)
+                            + "/" + enc(id) + ".json";
+                    loadAddonCatalog(a, type, url, strip);
+                }
+            } catch (Exception e) { log("Addon: página: " + e); }
+        }
+    }
+    static String typeLabelAddon(String t) {
+        return "series".equals(t) ? "Séries" : "channel".equals(t) || "tv".equals(t)
+                ? "Canais" : "Filmes";
+    }
+
+    void loadAddonCatalog(JSONObject addon, String type, String url, LinearLayout strip) {
+        new Thread(() -> {
+            try {
+                JSONObject res = new JSONObject(fetchText(url));
+                JSONArray metas = res.optJSONArray("metas");
+                if (metas == null) metas = new JSONArray();
+                final JSONArray fm = metas;
+                runOnUiThread(() -> {
+                    strip.removeAllViews();
+                    if (fm.length() == 0) strip.addView(tv("Vazio.", 13, MUTED));
+                    for (int i = 0; i < Math.min(fm.length(), 40); i++) {
+                        JSONObject m = fm.optJSONObject(i);
+                        if (m == null) continue;
+                        strip.addView(posterCard(m.optString("name", "?"),
+                                m.optString("poster", ""),
+                                m.optString("releaseInfo", m.optString("year", "")),
+                                v -> openAddonItem(addon, type, m)));
+                    }
+                });
+            } catch (Exception e) {
+                log("Addon catálogo erro: " + e.getMessage());
+                runOnUiThread(() -> { strip.removeAllViews();
+                    strip.addView(tv("Não carregou: " + e.getMessage(), 13, ERR)); });
+            }
+        }).start();
+    }
+
+    void searchAddons(String q) {
+        if (q.isEmpty()) { refreshAddonPage(); return; }
+        JSONArray all = loadAddons();
+        if (all.length() == 0) { toast("Adiciona um addon primeiro"); return; }
+        addonBox.removeAllViews();
+        addonStatus.setText("Buscando “" + q + "”…");
+        for (int i = 0; i < all.length(); i++) {
+            try {
+                JSONObject a = all.getJSONObject(i);
+                JSONArray cats = new JSONArray(a.optString("catalogs", "[]"));
+                for (int c = 0; c < Math.min(cats.length(), 6); c++) {
+                    JSONObject cat = cats.getJSONObject(c);
+                    String type = cat.optString("type", "movie");
+                    String id = cat.optString("id", "");
+                    if (id.isEmpty()) continue;
+                    LinearLayout rowBox = posterRow(a.optString("name") + " — "
+                            + cat.optString("name", id));
+                    addonBox.addView(rowBox);
+                    String url = a.optString("base") + "/catalog/" + enc(type) + "/"
+                            + enc(id) + "/search=" + enc(q) + ".json";
+                    loadAddonCatalog(a, type, url, (LinearLayout) rowBox.getTag());
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    void openAddonItem(JSONObject addon, String type, JSONObject meta) {
+        String id = meta.optString("id", "");
+        String name = meta.optString("name", "?");
+        if ("series".equals(type)) {
+            addonStatus.setText("Carregando episódios de " + name + "…");
+            new Thread(() -> {
+                try {
+                    String url = addon.optString("base") + "/meta/series/" + enc(id) + ".json";
+                    JSONObject res = new JSONObject(fetchText(url));
+                    JSONObject m = res.optJSONObject("meta");
+                    JSONArray videos = m != null ? m.optJSONArray("videos") : null;
+                    runOnUiThread(() -> {
+                        addonStatus.setText("");
+                        if (videos == null || videos.length() == 0) {
+                            toast("Sem episódios nesse addon pra " + name); return;
+                        }
+                        String[] labels = new String[videos.length()];
+                        for (int i = 0; i < videos.length(); i++) {
+                            JSONObject ep = videos.optJSONObject(i);
+                            labels[i] = "T" + ep.optInt("season", 0) + " E"
+                                    + ep.optInt("episode", 0) + "  "
+                                    + ep.optString("title", ep.optString("name", ""));
+                        }
+                        new AlertDialog.Builder(this).setTitle(name)
+                                .setItems(labels, (d, w) -> {
+                                    JSONObject ep = videos.optJSONObject(w);
+                                    fetchAddonStreams(addon, "series",
+                                            ep.optString("id", ""),
+                                            name + " " + labels[w],
+                                            meta.optString("poster", ""));
+                                }).show();
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> addonStatus.setText("Erro: " + e.getMessage()));
+                }
+            }).start();
+        } else {
+            fetchAddonStreams(addon, type, id, name, meta.optString("poster", ""));
+        }
+    }
+
+    void fetchAddonStreams(JSONObject addon, String type, String id,
+                           String title, String poster) {
+        addonStatus.setText("Procurando fontes de " + title + "…");
+        new Thread(() -> {
+            try {
+                String url = addon.optString("base") + "/stream/" + enc(type)
+                        + "/" + enc(id) + ".json";
+                JSONObject res = new JSONObject(fetchText(url));
+                JSONArray streams = res.optJSONArray("streams");
+                runOnUiThread(() -> {
+                    addonStatus.setText("");
+                    if (streams == null || streams.length() == 0) {
+                        toast("Nenhuma fonte nesse addon pra " + title); return;
+                    }
+                    List<JSONObject> playable = new ArrayList<>();
+                    List<String> labels = new ArrayList<>();
+                    for (int i = 0; i < streams.length(); i++) {
+                        JSONObject st = streams.optJSONObject(i);
+                        if (st == null) continue;
+                        String u = st.optString("url", "");
+                        if (u.isEmpty()) u = st.optString("externalUrl", "");
+                        if (u.isEmpty()) continue; // torrent/infoHash não toca aqui
+                        playable.add(st);
+                        String lab = st.optString("name", "");
+                        String ttl = st.optString("title", st.optString("description", ""));
+                        labels.add((lab.isEmpty() ? "Fonte" : lab)
+                                + (ttl.isEmpty() ? "" : "\n" + ttl));
+                    }
+                    if (playable.isEmpty()) {
+                        toast("Só fontes torrent — o LumeTV não toca torrent"); return;
+                    }
+                    new AlertDialog.Builder(this).setTitle(title)
+                            .setItems(labels.toArray(new String[0]), (d, w) -> {
+                                JSONObject st = playable.get(w);
+                                String u = st.optString("url", "");
+                                if (u.isEmpty()) u = st.optString("externalUrl", "");
+                                Ch c = new Ch(title, addon.optString("name", "Addon"), u);
+                                c.logo = poster;
+                                c.type = "series".equals(type) ? TYPE_SERIES
+                                        : "channel".equals(type) || "tv".equals(type)
+                                        ? TYPE_LIVE : TYPE_MOVIE;
+                                log("Addon stream: " + title + " via "
+                                        + addon.optString("name"));
+                                play(c);
+                            }).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> addonStatus.setText("Erro: " + e.getMessage()));
+            }
+        }).start();
+    }
+
+    // ---------- v3.13 pôsteres/fileiras ----------
+    LinearLayout posterRow(String title) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        TextView t = tv(title, 18, TEXT);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setLetterSpacing(-0.01f);
+        t.setPadding(0, dp(16), 0, dp(6));
+        t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END);
+        box.addView(t);
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout strip = new LinearLayout(this);
+        strip.addView(tv("Carregando…", 13, MUTED));
+        hs.addView(strip);
+        box.addView(hs);
+        box.setTag(strip);
+        return box;
+    }
+
+    View posterCard(String name, String poster, String meta, View.OnClickListener click) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout art = new FrameLayout(this);
+        art.setBackground(rounded(SURFACE2, 10));
+        art.setClipToOutline(true);
+        TextView letter = tv(name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT),
+                44, ACCENT);
+        letter.setTypeface(null, Typeface.BOLD);
+        letter.setGravity(Gravity.CENTER);
+        art.addView(letter, new FrameLayout.LayoutParams(-1, -1));
+        ImageView img = new ImageView(this);
+        img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        art.addView(img, new FrameLayout.LayoutParams(-1, -1));
+        card.addView(art, lp(dp(116), dp(174)));
+        TextView n = tv(name, 14, TEXT);
+        n.setTypeface(null, Typeface.BOLD);
+        n.setPadding(0, dp(6), 0, 0);
+        n.setMaxLines(2); n.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(n, lp(dp(116), -2));
+        if (meta != null && !meta.isEmpty()) {
+            TextView m = tv(meta, 12, MUTED);
+            m.setPadding(0, dp(1), 0, 0);
+            m.setSingleLine(true); m.setEllipsize(TextUtils.TruncateAt.END);
+            card.addView(m, lp(dp(116), -2));
+        }
+        LinearLayout.LayoutParams cp = lp(dp(116), -2);
+        cp.rightMargin = dp(12);
+        card.setLayoutParams(cp);
+        card.setOnClickListener(click);
+        loadLogo(img, letter, poster);
+        return card;
+    }
+
+    void refreshHomeRows(boolean force) {
+        if (homeRows == null || db == null) return;
+        long now = System.currentTimeMillis();
+        if (!force && now - homeRowsAt < 30000) return;
+        homeRowsAt = now;
+        new Thread(() -> {
+            List<Object[]> rows = new ArrayList<>(); // {titulo, List<Ch>}
+            try {
+                rows.add(new Object[]{"Continuar assistindo", queryHome(
+                        "SELECT c.name,c.grp,c.url,c.logo,c.type FROM progress p "
+                        + "JOIN channels c ON c.url=p.url WHERE p.pos>10000 "
+                        + "ORDER BY p.ts DESC LIMIT 20")});
+                rows.add(new Object[]{"Filmes", queryHome(
+                        "SELECT name,grp,url,logo,type FROM channels WHERE type=1 "
+                        + "GROUP BY base_key LIMIT 24")});
+                rows.add(new Object[]{"Séries", queryHome(
+                        "SELECT name,grp,url,logo,type FROM channels WHERE type=2 "
+                        + "GROUP BY base_key LIMIT 24")});
+                rows.add(new Object[]{"Ao vivo no Brasil", queryHome(
+                        "SELECT name,grp,url,logo,type FROM channels "
+                        + "WHERE type=0 AND is_br=1 GROUP BY base_key LIMIT 24")});
+                rows.add(new Object[]{"Minha Lista", queryHome(
+                        "SELECT c.name,c.grp,c.url,c.logo,c.type FROM favorites f "
+                        + "JOIN channels c ON c.url=f.url LIMIT 24")});
+            } catch (Exception e) { log("Home fileiras: " + e); }
+            runOnUiThread(() -> {
+                if (homeRows == null) return;
+                homeRows.removeAllViews();
+                boolean any = false;
+                for (Object[] r : rows) {
+                    @SuppressWarnings("unchecked")
+                    List<Ch> items = (List<Ch>) r[1];
+                    if (items.isEmpty()) continue;
+                    any = true;
+                    LinearLayout rowBox = posterRow((String) r[0]);
+                    LinearLayout strip = (LinearLayout) rowBox.getTag();
+                    strip.removeAllViews();
+                    for (Ch c : items)
+                        strip.addView(posterCard(displayName(c), c.logo,
+                                c.group, v -> play(c)));
+                    homeRows.addView(rowBox);
+                }
+                if (!any) homeRows.addView(tv(
+                        "Importa tua lista em Configurações e os pôsteres aparecem aqui.",
+                        14, MUTED));
+            });
+        }).start();
+    }
+    List<Ch> queryHome(String sql) {
+        List<Ch> out = new ArrayList<>();
+        try (Cursor cur = db.rawQuery(sql, null)) {
+            while (cur.moveToNext()) {
+                Ch c = new Ch(cur.getString(0), cur.getString(1), cur.getString(2));
+                c.logo = cur.getString(3) == null ? "" : cur.getString(3);
+                c.type = cur.getInt(4);
+                out.add(c);
+            }
+        } catch (Exception ignored) {}
+        return out;
     }
 }

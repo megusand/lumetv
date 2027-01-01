@@ -207,3 +207,13 @@ vez para `libs/`, que fica fora do repositório).
   posição sincronizada ao conectar/desconectar. Ao vivo .ts tenta a
   saída HLS (.m3u8) do painel; MKV/token/cabeçalho especial pode ser
   recusado pelo receiver — erro explicado na tela e no log.
+
+## v3.13 — Addons + design catálogo
+- Addons genéricos no protocolo Stremio: o usuário cola a URL do
+  `manifest.json`; o app lê catálogos, busca (`search=`), episódios
+  (`/meta`) e fontes (`/stream`) e toca a URL no player/Cast.
+  Nenhum addon vem embutido ou indicado. Fontes torrent (infoHash)
+  não são tocadas.
+- Home em fileiras horizontais de pôsteres (Continuar assistindo,
+  Filmes, Séries, Ao vivo no Brasil, Minha Lista), ícones vetoriais
+  na navegação inferior, wordmark LumeTV, pôsteres maiores.

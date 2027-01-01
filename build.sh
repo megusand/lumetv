@@ -88,6 +88,11 @@ fetch_jar concurrent-futures "https://dl.google.com/dl/android/maven2/androidx/c
 fetch_jar lifecycle-common "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-common/2.3.1/lifecycle-common-2.3.1.jar"
 fetch_jar firebase-encoders "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders/17.0.0/firebase-encoders-17.0.0.jar"
 fetch_jar firebase-encoders-proto "https://dl.google.com/dl/android/maven2/com/google/firebase/firebase-encoders-proto/16.0.0/firebase-encoders-proto-16.0.0.jar"
+# v3.11: Cast -> TransportRuntime -> dagger shaded herda javax.inject.Provider.
+# Sem isso: NoClassDefFoundError javax/inject/Provider e, em cascata,
+# datatransport/runtime/dagger/internal/Factory (log do Theus v3.9/v3.10).
+fetch_jar javax-inject "https://repo1.maven.org/maven2/javax/inject/javax.inject/1/javax.inject-1.jar"
+fetch_jar dagger "https://repo1.maven.org/maven2/com/google/dagger/dagger/2.48/dagger-2.48.jar"
 
 # Recursos (strings) do ExoPlayer: necessários pro R$string dele existir.
 rm -rf "$LIBS/res-exoplayer"; mkdir -p "$LIBS/res-exoplayer"

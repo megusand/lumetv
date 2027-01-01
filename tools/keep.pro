@@ -22,3 +22,7 @@
 -keep class androidx.media.** { *; }
 -keep class * implements android.os.Parcelable { public static final ** CREATOR; }
 -keepattributes *Annotation*,Signature,Exceptions,InnerClasses,EnclosingMethod
+
+-keep class javax.inject.** { *; }
+-keep class dagger.** { *; }
+-keep interface javax.inject.** { *; }

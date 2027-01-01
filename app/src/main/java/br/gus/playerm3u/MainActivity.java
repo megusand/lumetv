@@ -55,8 +55,8 @@ import com.google.android.gms.common.images.WebImage;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.11";
-    static final int VERSION_CODE = 25;
+    static final String VERSION = "3.12";
+    static final int VERSION_CODE = 26;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -466,6 +466,11 @@ public class MainActivity extends Activity {
     CastContext castContext; MediaRouter mediaRouter; MediaRouteSelector castSelector;
     CastSession castSession; String castDeviceName = ""; boolean castLoading = false;
     MediaRouter.Callback castRouteCb; // v3.10: criado preguiçoso no initCast, nunca no construtor
+    // v3.12: confiabilidade do Cast ao vivo
+    boolean castUserDisconnect = false; // só o botão Desconectar marca true
+    int castReconnectAttempts = 0; String castLastDeviceName = "";
+    Runnable castReconnectTask; PowerManager.WakeLock castWakeLock;
+    String lastCastStatusLog = "";
     int aspectMode = 0; // v3.5: 0=Ajustar (nada cortado) 1=Preencher 2=Esticar
     Button fsExitBtn;
     SeekBar seekBar; TextView timeCur, timeLeft; boolean seeking = false;
@@ -1146,10 +1151,10 @@ public class MainActivity extends Activity {
 
     /** v3.5: tela não apaga enquanto toca (nem em buffer/reconexão). */
     void updateKeepScreenOn() {
-        boolean on = player != null && currentCh != null
-                && (player.isPlaying()
+        boolean on = currentCh != null && (isCasting() || castReconnectTask != null
+                || (player != null && (player.isPlaying()
                     || player.getPlaybackState() == Player.STATE_BUFFERING
-                    || reconnectPending);
+                    || reconnectPending)));
         if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (videoFrame != null) videoFrame.setKeepScreenOn(on);
@@ -1565,6 +1570,8 @@ public class MainActivity extends Activity {
         if (retryTask != null) handler.removeCallbacks(retryTask);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         try { if (mediaRouter != null) mediaRouter.removeCallback(castRouteCb); } catch (Exception ignored) {}
+        if (castReconnectTask != null) handler.removeCallbacks(castReconnectTask);
+        releaseCastWake();
         if (player != null) { player.release(); player = null; }
         super.onDestroy();
     }
@@ -4774,8 +4781,18 @@ public class MainActivity extends Activity {
             public void onSessionEnding(CastSession s) { saveCastProgress(); }
             public void onSessionEnded(CastSession s, int err) {
                 long pos = remotePosition();
-                log("Cast: sessão encerrada (" + err + "), posição=" + fmtTime(pos));
-                castSession = null; castDeviceName = ""; syncCastUi();
+                log("Cast: sessão encerrada (" + err + "), posição=" + fmtTime(pos)
+                        + (castUserDisconnect ? " (usuário desconectou)" : ""));
+                castSession = null; syncCastUi();
+                // v3.12: queda sem o usuário pedir (ex. 2161 no .ts) em canal
+                // ao vivo: reconecta sozinho e recarrega o canal, sem cair
+                // pro celular no meio. Só desiste após 3 tentativas.
+                if (!castUserDisconnect && currentCh != null && isLiveForCast(currentCh)
+                        && castReconnectAttempts < 3) {
+                    scheduleCastReconnect(err);
+                    return;
+                }
+                castDeviceName = ""; releaseCastWake(); updateKeepScreenOn();
                 showStatus("Desconectado da TV", TEXT, true);
                 // volta pro celular na mesma posição
                 if (currentCh != null && currentCh.type != TYPE_LIVE && pos > 0) {
@@ -4786,8 +4803,14 @@ public class MainActivity extends Activity {
             }
             public void onSessionStartFailed(CastSession s, int err) {
                 log("Cast: conexão falhou (" + err + ")");
-                showStatus("Não consegui conectar na TV (" + err + ")", ERR, true);
                 castSession = null; syncCastUi();
+                if (!castUserDisconnect && currentCh != null && isLiveForCast(currentCh)
+                        && castReconnectAttempts > 0 && castReconnectAttempts < 3) {
+                    scheduleCastReconnect(err); return;
+                }
+                castReconnectAttempts = 0; releaseCastWake(); updateKeepScreenOn();
+                showStatus("Não consegui conectar na TV (" + err + ")", ERR, true);
+                if (currentCh != null) startPlayback();
             }
             public void onSessionSuspended(CastSession s, int reason) {
                 log("Cast: sessão suspensa (" + reason + ")");
@@ -4813,11 +4836,13 @@ public class MainActivity extends Activity {
             CastDevice d = s.getCastDevice();
             castDeviceName = d != null ? d.getFriendlyName() : "TV";
         } catch (Exception e) { castDeviceName = "TV"; }
+        castLastDeviceName = castDeviceName; castUserDisconnect = false;
+        acquireCastWake(); updateKeepScreenOn();
         log("Cast: conectado em " + castDeviceName);
         showStatus("Transmitindo para " + castDeviceName, OK, true);
         RemoteMediaClient rmc = s.getRemoteMediaClient();
         if (rmc != null) rmc.registerCallback(new RemoteMediaClient.Callback() {
-            @Override public void onStatusUpdated() { syncCastUi(); }
+            @Override public void onStatusUpdated() { logCastReceiverStatus(); syncCastUi(); }
             @Override public void onMetadataUpdated() { syncCastUi(); }
         });
         syncCastUi();
@@ -4850,19 +4875,97 @@ public class MainActivity extends Activity {
         return "video/mp4";
     }
 
-    void loadOnCast(Ch c, long posMs) {
+    /** v3.12: .ts é ao vivo pro Cast mesmo se a classificação chamou de
+     *  filme (grupo "Filmes" fazia MEGAPIX escapar da conversão e o
+     *  receiver derrubava a sessão 2161). VOD de verdade é mp4/mkv ou
+     *  caminho /movie/ /series/. */
+    boolean isLiveForCast(Ch c) {
+        if (c == null) return false;
+        if (c.type == TYPE_LIVE) return true;
+        String u = (c.url == null ? "" : c.url).toLowerCase(Locale.ROOT);
+        String path = u.split("\\?")[0];
+        return path.endsWith(".ts") && !u.contains("/movie/") && !u.contains("/series/");
+    }
+    void acquireCastWake() {
+        try {
+            if (castWakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                castWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LumeTV:cast");
+                castWakeLock.setReferenceCounted(false);
+            }
+            if (!castWakeLock.isHeld()) castWakeLock.acquire(4 * 60 * 60 * 1000L);
+        } catch (Throwable e) { log("Cast: wake lock falhou: " + e); }
+    }
+    void releaseCastWake() {
+        try { if (castWakeLock != null && castWakeLock.isHeld()) castWakeLock.release(); }
+        catch (Throwable ignored) {}
+    }
+    void logCastReceiverStatus() {
+        try {
+            RemoteMediaClient rmc = castSession == null ? null : castSession.getRemoteMediaClient();
+            MediaStatus st = rmc == null ? null : rmc.getMediaStatus();
+            if (st == null) return;
+            String line = "playerState=" + st.getPlayerState()
+                    + " idleReason=" + st.getIdleReason()
+                    + " pos=" + fmtTime(remotePosition());
+            if (!line.equals(lastCastStatusLog)) {
+                lastCastStatusLog = line;
+                log("Cast: status receiver " + line);
+            }
+        } catch (Throwable ignored) {}
+    }
+    void scheduleCastReconnect(int err) {
+        castReconnectAttempts++;
+        long delay = castReconnectAttempts == 1 ? 3000
+                : castReconnectAttempts == 2 ? 6000 : 12000;
+        log("Cast: reconectando sozinho em " + (delay / 1000) + "s (tentativa "
+                + castReconnectAttempts + "/3, erro " + err + ") em " + castLastDeviceName);
+        showStatus("Conexão com a TV caiu. Reconectando… ("
+                + castReconnectAttempts + "/3)", TEXT, false);
+        acquireCastWake(); updateKeepScreenOn();
+        if (castReconnectTask != null) handler.removeCallbacks(castReconnectTask);
+        castReconnectTask = () -> {
+            castReconnectTask = null;
+            if (castUserDisconnect || mediaRouter == null) return;
+            try {
+                mediaRouter.addCallback(castSelector, castRouteCb,
+                        MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
+                for (MediaRouter.RouteInfo r : mediaRouter.getRoutes()) {
+                    if (!r.isDefault() && r.matchesSelector(castSelector)
+                            && r.getName().equals(castLastDeviceName)) {
+                        log("Cast: reselecionando " + r.getName());
+                        mediaRouter.selectRoute(r);
+                        return;
+                    }
+                }
+                log("Cast: TV " + castLastDeviceName + " não encontrada na rede agora");
+                if (castReconnectAttempts < 3) scheduleCastReconnect(err);
+                else {
+                    castReconnectAttempts = 0; releaseCastWake(); updateKeepScreenOn();
+                    showStatus("Não consegui reconectar na TV. Voltando pro celular.", ERR, true);
+                    if (currentCh != null) startPlayback();
+                }
+            } catch (Throwable e) { log("Cast: reconexão falhou: " + e); }
+        };
+        handler.postDelayed(castReconnectTask, delay);
+    }
+
+    void loadOnCast(Ch c, long posMs) { loadOnCastAttempt(c, posMs, 1); }
+    void loadOnCastAttempt(Ch c, long posMs, int attempt) {
         if (!isCasting() || c == null) return;
+        boolean live = isLiveForCast(c);
         String url = c.url;
         String path = (url == null ? "" : url.split("\\?")[0]).toLowerCase(Locale.ROOT);
-        // Receiver não toca .ts ao vivo direito: tenta a saída HLS do painel.
-        if (c.type == TYPE_LIVE && path.endsWith(".ts")) {
+        // v3.12: converte .ts -> HLS ANTES do primeiro load, sempre
+        // (inclusive canal classificado como filme pelo grupo).
+        if (live && path.endsWith(".ts")) {
             url = url.replaceFirst("(?i)\\.ts(?=\\?|$)", ".m3u8");
-            log("Cast: ao vivo .ts -> tentando HLS (.m3u8) no receiver");
+            log("Cast: ao vivo .ts -> HLS (.m3u8) antes de enviar pra TV");
         }
         if (path.endsWith(".mkv"))
             log("Cast: aviso — MKV pode não tocar no receiver padrão");
         MediaMetadata meta = new MediaMetadata(
-                c.type == TYPE_LIVE ? MediaMetadata.MEDIA_TYPE_TV_SHOW
+                live ? MediaMetadata.MEDIA_TYPE_TV_SHOW
                                     : MediaMetadata.MEDIA_TYPE_MOVIE);
         meta.putString(MediaMetadata.KEY_TITLE, c.name == null ? "LumeTV" : c.name);
         if (c.group != null && !c.group.isEmpty())
@@ -4875,7 +4978,7 @@ public class MainActivity extends Activity {
             try { meta.addImage(new WebImage(Uri.parse(c.logo))); } catch (Exception ignored) {}
         }
         MediaInfo info = new MediaInfo.Builder(url)
-                .setStreamType(c.type == TYPE_LIVE
+                .setStreamType(live
                         ? MediaInfo.STREAM_TYPE_LIVE : MediaInfo.STREAM_TYPE_BUFFERED)
                 .setContentType(castContentType(url))
                 .setMetadata(meta)
@@ -4888,23 +4991,38 @@ public class MainActivity extends Activity {
         castLoading = true;
         showStatus("Enviando para " + castDeviceName + "…", TEXT, false);
         log("Cast: carregando " + c.name + " [" + maskUrl(url) + "] tipo="
-                + castContentType(url) + " pos=" + fmtTime(posMs));
+                + castContentType(url) + " pos=" + fmtTime(posMs)
+                + " tentativa=" + attempt + "/3 aoVivo=" + live);
         RemoteMediaClient rmc = castSession.getRemoteMediaClient();
         if (rmc == null) { showStatus("TV sem cliente de mídia", ERR, true); return; }
         rmc.load(req).setResultCallback(result -> {
             castLoading = false;
             if (result.getStatus().isSuccess()) {
+                castReconnectAttempts = 0;
                 log("Cast: tocando na TV");
                 showStatus("📺 " + castDeviceName, OK, true);
                 markHealth(c, 1);
+                logCastReceiverStatus();
             } else {
                 int code = result.getStatus().getStatusCode();
-                log("Cast: receiver recusou (" + code + ") — formato/URL/cabeçalho "
-                        + "que a TV não alcança (token, .ts, MKV, rede local)");
-                showStatus("A TV não conseguiu tocar esse link (" + code
-                        + "). HLS/MP4 costuma funcionar; .ts/MKV/token pode falhar.",
-                        ERR, false);
-                setControlsVisible(true);
+                log("Cast: receiver recusou (" + code + ") tentativa " + attempt + "/3");
+                logCastReceiverStatus();
+                // v3.12: 2100 às vezes é transitório (HLS do Pluto recusou
+                // uma vez e tocou na seguinte): tenta de novo com espera.
+                if (attempt < 3 && isCasting() && currentCh != null
+                        && c.url != null && c.url.equals(currentCh.url)) {
+                    long delay = attempt == 1 ? 2000 : 5000;
+                    showStatus("A TV recusou (" + code + "). Tentando de novo… ("
+                            + (attempt + 1) + "/3)", TEXT, false);
+                    handler.postDelayed(() -> loadOnCastAttempt(c, live ? 0 : posMs, attempt + 1), delay);
+                } else {
+                    log("Cast: receiver recusou de vez (" + code + ") — formato/URL/cabeçalho "
+                            + "que a TV não alcança (token, .ts, MKV, rede local)");
+                    showStatus("A TV não conseguiu tocar esse link (" + code
+                            + "). HLS/MP4 costuma funcionar; .ts/MKV/token pode falhar.",
+                            ERR, false);
+                    setControlsVisible(true);
+                }
             }
             syncCastUi();
         });
@@ -5032,6 +5150,7 @@ public class MainActivity extends Activity {
                         + (sel ? "  (conectado)" : ""), sel);
                 b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                 b.setOnClickListener(v -> {
+                    castUserDisconnect = false; castReconnectAttempts = 0;
                     log("Cast: selecionando " + r.getName());
                     mediaRouter.selectRoute(r);
                     dlg.dismiss();
@@ -5069,6 +5188,8 @@ public class MainActivity extends Activity {
                 list.addView(vol, lpM(-1, dp(44), 2));
                 Button disc = btn("Desconectar da TV", true);
                 disc.setOnClickListener(v -> {
+                    castUserDisconnect = true; castReconnectAttempts = 0;
+                    if (castReconnectTask != null) { handler.removeCallbacks(castReconnectTask); castReconnectTask = null; }
                     saveCastProgress();
                     castContext.getSessionManager().endCurrentSession(true);
                     dlg.dismiss();

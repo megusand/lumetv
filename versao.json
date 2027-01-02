@@ -1,6 +1,6 @@
 {
   "apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64",
-  "notes": "v3.16 Sem addons (removidos por agora). Listas importadas por link ficam guardadas e se atualizam: botao Atualizar listas salvas em Configuracoes e checagem automatica 1x/dia ao abrir, somando sem duplicar e sem apagar favoritos.",
-  "versionCode": 30,
-  "versionName": "3.16"
+  "notes": "v3.17 Watchdog do Chromecast ao vivo: se o canal travar na TV (buffering/idle ou posicao congelada por mais de 10s), recarrega o mesmo canal HLS sozinho ate 5x; se nao firmar, desce de qualidade/fonte. Log mostra cada recarga e descida.",
+  "versionCode": 31,
+  "versionName": "3.17"
 }

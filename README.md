@@ -307,3 +307,18 @@ vez para `libs/`, que fica fora do repositório).
 - Nenhum repositório vem embutido ou indicado; só o que o usuário
   cola. Repositório precisa ser público (API sem login, com limite
   de consultas do GitHub). Teto de 50 arquivos de lista por provedor.
+
+## v3.21 — redesign aprovado + listas em segundo plano
+- Grade do guia na aba Ao vivo (Lista | Grade do guia): canais x horários
+  (agora-30min até +3h), blocos proporcionais, linha vermelha do agora,
+  toca no canal pra assistir e no programa pra ver detalhe. Sem EPG
+  configurado, explica e mantém a lista. Conceito inspirado no OpenTV
+  (GPL-3.0, verificado no repositório); implementação original, sem
+  copiar código/asset, identidade preto/branco/vermelho do Estúdio.
+- Detalhe de filme/série ao tocar no pôster (Home e Biblioteca): capa,
+  meta, Assistir/Ver episódios, Minha Lista. Sem sinopse inventada.
+- Atualização de listas por link/GitHub com serviço em primeiro plano
+  (ListSyncService, notificação de progresso + wake lock parcial):
+  sair do app não para mais a atualização no meio.
+- Importação mais rápida: padrões de atributo/URL pré-compilados,
+  UPDATE só quando algo mudou, lote transacional de 5 mil.

@@ -322,3 +322,41 @@ vez para `libs/`, que fica fora do repositório).
   sair do app não para mais a atualização no meio.
 - Importação mais rápida: padrões de atributo/URL pré-compilados,
   UPDATE só quando algo mudou, lote transacional de 5 mil.
+
+## v3.22 — design completo da prévia + área reservada + gestos
+- Design aprovado aplicado em TODAS as telas (a v3.21 tinha aplicado
+  só grade do guia + detalhe): tokens fundo #080808, cartão #161616,
+  borda #262626, vermelho #E50914, raio 14, respiro de 28 acima dos
+  títulos de fileira. Topbar com wordmark LumeTV, relógio e Cast
+  circular; barra inferior Início/Guia/Filmes/Minha Lista/Ajustes
+  com ícone linear (ativo branco com ícone vermelho).
+- Início: hero tocável é o player (300dp) com selos AO VIVO/CC/HD
+  só quando conhecidos, rodapé com canal/programa/horário/progresso;
+  Continuar assistindo (miniatura, faltam X min, progresso), Ao vivo
+  agora (toque leva ao Guia com o canal na prévia) e Filmes e séries
+  em alta em pôsteres.
+- Guia: prévia do canal selecionado no topo (programa, horário,
+  progresso; Assistir/Favoritar/Pausar ao vivo funcionais), busca em
+  pílula, chips, lista de cartões agora/a seguir e a grade do guia
+  da v3.21 restilizada. Filmes e séries: grade de pôsteres 2:3 com
+  selo de tipo/CC; toque abre o detalhe, não toca direto.
+- Minha Lista: favoritos (canais e pôsteres) com vazio orientando.
+  Ajustes agrupados em cartões: Provedores (ponto de status,
+  interruptor), Listas e guia, Legenda (sempre ligada, tamanho
+  P/M/G, fundo atrás do texto), Backup e sincronização, Sistema.
+  Nenhuma função removida.
+- Detalhe de filme/série em folha inferior: backdrop 16:8 com véu,
+  título sobre a arte, metadados reais (sem sinopse inventada),
+  Assistir/+Minha Lista/TV, episódios tocáveis e parecidos.
+- Área reservada discreta (+18): conteúdo adulto detectado por
+  nome/grupo (tokens inteiros — "sexta"/"Essex" não casam) fica fora
+  de Início, busca, Guia, grade, favoritos normais, contagens, zap,
+  parecidos, continuar e exportação normal. Entrada discreta em
+  Minha Lista e Ajustes, PIN opcional (hash guardado, sessão até
+  bloquear/fechar), favoritos de lá só aparecem lá, log sem nomes.
+- Player: toque único alterna mostrar/esconder os controles de
+  verdade; somem sozinhos em ~3,5s sem toque mesmo pausado (menu/
+  diálogo aberto segura); pinça dá zoom na imagem com arrasto pra
+  mover (legenda e controles não escalam) e duplo toque alterna
+  zoom 1x/1,8x. Voltar, selos e Cast no topo; seek vermelho com
+  bolinha, −10s/+10s, tempo, CC, qualidade e tela cheia na base.

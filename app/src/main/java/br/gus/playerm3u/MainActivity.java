@@ -59,21 +59,28 @@ import com.google.android.gms.common.images.WebImage;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.21";
-    static final int VERSION_CODE = 35;
+    static final String VERSION = "3.22";
+    static final int VERSION_CODE = 36;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
     // branco, charcoal #141414, graphite #202020, cinza #A0A0A0.
     // Vermelho só no que importa: ação primária, seleção, ao vivo.
+    // Tokens da prévia aprovada (v3.22): fundo #080808, cartão #161616,
+    // hover #1E1E1E, borda #262626, secundário #A8A8A8, terciário #6F6F6F.
     static final int BG = Color.rgb(8, 8, 8);
-    static final int SURFACE = Color.rgb(20, 20, 20);
-    static final int SURFACE2 = Color.rgb(32, 32, 32);
+    static final int SURFACE = Color.rgb(22, 22, 22);
+    static final int SURFACE2 = Color.rgb(30, 30, 30);
+    static final int CARD = Color.rgb(22, 22, 22);
+    static final int BORDER = Color.rgb(38, 38, 38);
+    static final int TEXT2 = Color.rgb(168, 168, 168);
+    static final int TEXT3 = Color.rgb(111, 111, 111);
+    static final int NAVBG = Color.rgb(10, 10, 10);
     static final int ACCENT = Color.rgb(229, 9, 20);
     static final int ACCENT_SOFT = Color.rgb(255, 77, 85);
     static final int ON_ACCENT = Color.WHITE;
     static final int TEXT = Color.WHITE;
-    static final int MUTED = Color.rgb(160, 160, 160);
+    static final int MUTED = Color.rgb(168, 168, 168);
     static final int OK = Color.rgb(74, 222, 128);
     static final int ERR = Color.rgb(248, 113, 113);
     static final int WARN = Color.rgb(251, 191, 36);
@@ -98,22 +105,42 @@ public class MainActivity extends Activity {
         long progPos = 0, progDur = 0;
         long healthTs = 0;
         boolean fav = false;
+        boolean adult = false; // v3.22: área reservada (+18), fora do resto
         Ch(String n, String g, String u) { name = n; group = g; url = u; }
+        Boolean brCache = null;
         void refreshKey() {
+            brCache = null;
             searchKey = norm(name + " " + group + " " + lang + " " + country);
         }
         static String norm(String t) {
             if (t == null) return "";
-            String n = MARKS_PAT.matcher(java.text.Normalizer.normalize(
+            // Atalho ASCII: a maioria dos nomes/grupos não tem acento e
+            // Normalizer+regex por canal era custo puro na importação.
+            boolean ascii = true;
+            for (int i = 0; i < t.length(); i++)
+                if (t.charAt(i) > 127) { ascii = false; break; }
+            if (ascii) return t.toLowerCase(Locale.ROOT);
+            return MARKS_PAT.matcher(java.text.Normalizer.normalize(
                     t, java.text.Normalizer.Form.NFD)).replaceAll("")
                     .toLowerCase(Locale.ROOT);
-            return n;
         }
         // Listas tipo iptv-org: tvg-language costuma vir vazio; o país aparece
         // no group-title ("Brazil"), no tvg-country ("BR") ou no nome
         // ("ESPN (Brazil)", "TV Globo Brasilia"). Olhar TUDO, sem acento.
         boolean isBrazilPortuguese() {
-            String l = " " + norm(lang + " " + country + " " + group + " " + name) + " ";
+            // Cacheado: na importação era chamado 2x por canal (INSERT e
+            // UPDATE), cada vez com 3 norm(). Campos não mudam depois do
+            // refreshKey() da sessão; refreshKey limpa o cache.
+            if (brCache != null) return brCache;
+            boolean r = computeBrazilPortuguese();
+            brCache = r;
+            return r;
+        }
+        boolean computeBrazilPortuguese() {
+            String base = searchKey != null && !searchKey.isEmpty()
+                    ? searchKey
+                    : norm(lang + " " + country + " " + group + " " + name);
+            String l = " " + base + " ";
             if (l.contains("brazil") || l.contains("brasil") || l.contains("portuguese")
                     || l.contains("portugues") || l.contains("pt-br") || l.contains("pt_br"))
                 return true;
@@ -128,10 +155,24 @@ public class MainActivity extends Activity {
 
     // ---------- v3.0: ao vivo x on demand ----------
     static final int TYPE_LIVE = 0, TYPE_MOVIE = 1, TYPE_SERIES = 2;
+    // epis[oó]dio no lugar de norm(name): mesmo casamento ("episódio" e
+    // "episodio") sem Normalizer+regex de marcas por canal.
     static final Pattern EP_PAT = Pattern.compile(
-            "(?i)(?:S(\\d{1,2})\\s*E(\\d{1,3})|(\\d{1,2})x(\\d{1,3})|temporada\\s*(\\d{1,2}).{0,12}?episodio\\s*(\\d{1,3}))");
+            "(?i)(?:S(\\d{1,2})\\s*E(\\d{1,3})|(\\d{1,2})x(\\d{1,3})|temporada\\s*(\\d{1,2}).{0,12}?epis[oó]dio\\s*(\\d{1,3}))");
+    static final Pattern SERIES_SE_PAT = Pattern.compile(
+            "(?i)\\bS\\d{1,2}\\s*E\\d{1,3}\\b|\\b\\d{1,2}x\\d{1,3}\\b");
+    static final Pattern TRAILING_SEP_PAT = Pattern.compile("[\\-–—:|]+\\s*$");
+    static final Pattern QUALITY_SUFFIX_PAT = Pattern.compile(
+            "(?i)\\s*[\\(\\[|:\\-]?\\s*(h\\.?\\s?26[45]|x26[45]|hevc|av1|fhd|full\\s*hd|uhd|qhd|hd|sd|4k|8k|2160p|1440p|1080p|720p|480p|360p|60fps|30fps)\\s*[\\)\\]]?\\s*$");
     static int[] seasonEpisode(String name) {
-        Matcher m = EP_PAT.matcher(name == null ? "" : Ch.norm(name));
+        if (name == null) return new int[]{0, 0};
+        boolean digit = false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c >= '0' && c <= '9') { digit = true; break; }
+        }
+        if (!digit) return new int[]{0, 0};
+        Matcher m = EP_PAT.matcher(name);
         if (!m.find()) return new int[]{0, 0};
         for (int i = 1; i <= 5; i += 2)
             if (m.group(i) != null)
@@ -140,15 +181,26 @@ public class MainActivity extends Activity {
     }
     static String seriesTitle(String name) {
         String n = name == null ? "" : name;
-        Matcher m = Pattern.compile("(?i)\\bS\\d{1,2}\\s*E\\d{1,3}\\b|\\b\\d{1,2}x\\d{1,3}\\b").matcher(n);
+        Matcher m = SERIES_SE_PAT.matcher(n);
         if (m.find()) n = n.substring(0, m.start());
-        return n.replaceAll("[\\-–—:|]+\\s*$", "").trim();
+        return TRAILING_SEP_PAT.matcher(n).replaceAll("").trim();
     }
-    static int classify(Ch c) {
+    static final Map<String, String> GROUP_NORM_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    static String groupNorm(String g) {
+        if (g == null) return "";
+        String v = GROUP_NORM_CACHE.get(g);
+        if (v != null) return v;
+        v = Ch.norm(g);
+        if (GROUP_NORM_CACHE.size() > 4096) GROUP_NORM_CACHE.clear();
+        GROUP_NORM_CACHE.put(g, v);
+        return v;
+    }
+    static int classify(Ch c, int[] se) {
         String url = (c.url == null ? "" : c.url).toLowerCase(Locale.ROOT);
-        String path = url.split("\\?")[0];
-        String grp = Ch.norm(c.group);
-        int[] se = seasonEpisode(c.name);
+        int q = url.indexOf('?');
+        String path = q >= 0 ? url.substring(0, q) : url;
+        String grp = groupNorm(c.group);
         if (url.contains("/series/") || url.contains("/serie/") || se[1] > 0
                 || grp.contains("serie") || grp.contains("novela") || grp.contains("temporada"))
             return TYPE_SERIES;
@@ -161,8 +213,8 @@ public class MainActivity extends Activity {
         return TYPE_LIVE;
     }
     static void classifyInto(Ch c) {
-        c.type = classify(c);
-        int[] se = seasonEpisode(c.name);
+        int[] se = seasonEpisode(c.name); // uma vez só (classify recalculava)
+        c.type = classify(c, se);
         c.season = se[0]; c.episode = se[1];
         String base = c.type == TYPE_SERIES ? seriesTitle(c.name) : c.name;
         c.baseKey = NameFilter.normalizeName(base);
@@ -175,6 +227,51 @@ public class MainActivity extends Activity {
             c.baseKey = "sem-nome-" + Integer.toHexString(
                     (c.url == null ? "" : c.url).hashCode());
     }
+    // ---------- v3.22 área reservada (+18) ----------
+    // Detecção por nome/grupo normalizado com TOKENS inteiros: "sex"
+    // casa, "sexta"/"Essex"/"sexto" não. Exceções conhecidas (Adult
+    // Swim, Sex and the City) não são conteúdo adulto. A coluna
+    // is_adult é calculada na importação e no backfill; fora da área
+    // reservada nenhum caminho (home, busca, guia, favoritos, zap,
+    // parecidos, continuar, exportar, contagens) mostra esses itens.
+    static final java.util.Set<String> ADULT_TOKENS = new java.util.HashSet<>(
+            java.util.Arrays.asList("xxx", "porn", "porno", "pornografia",
+                    "adult", "adulto", "adultos", "adulta", "adultas",
+                    "erotico", "erotica", "eroticos", "eroticas", "erotic",
+                    "sex", "sexo", "sexual", "playboy", "hustler", "venus",
+                    "penthouse", "brazzers", "xvideos", "pornhub", "redtube",
+                    "youporn", "xhamster", "onlyfans", "fansly", "hentai",
+                    "milf", "hardcore", "softcore", "striptease", "stripper",
+                    "nude", "nudes", "naked", "topless", "bdsm", "fetish",
+                    "fetiche", "camgirl", "camgirls", "blowjob", "anal"));
+    static boolean isAdultContent(String name, String group) {
+        return isAdultText(name) || isAdultText(group);
+    }
+    static boolean isAdultText(String t) {
+        if (t == null || t.isEmpty()) return false;
+        String raw = t.toLowerCase(Locale.ROOT);
+        if (raw.contains("18+") || raw.contains("+18")) return true;
+        String n = " " + Ch.norm(t).replaceAll("[^a-z0-9]+", " ").trim() + " ";
+        if (n.contains(" maiores de 18 ") || n.contains(" 18 anos ")
+                || n.contains(" conteudo adulto ") || n.contains(" canal adulto "))
+            return true;
+        // exceções: bloco de desenho e série conhecida não são +18
+        String probe = n.replace(" adult swim ", " ").replace(" sex and the city ", " ")
+                .replace(" sexo e a cidade ", " ");
+        for (String tok : probe.trim().split(" ")) {
+            if (tok.isEmpty()) continue;
+            if (ADULT_TOKENS.contains(tok)) return true;
+            if (tok.contains("xxx") || tok.startsWith("porn")) return true;
+        }
+        return false;
+    }
+    /** Nome seguro pra log: item reservado nunca aparece pelo nome. */
+    String logName(Ch c) {
+        if (c == null) return "?";
+        return (c.adult || isAdultContent(c.name, c.group))
+                ? "item da área reservada" : c.name;
+    }
+
     static String typeLabel(int t) {
         return t == TYPE_MOVIE ? "Filme" : t == TYPE_SERIES ? "Série" : "Ao vivo";
     }
@@ -182,13 +279,14 @@ public class MainActivity extends Activity {
     static String displayName(Ch c) {
         if (c == null || c.name == null) return "";
         if (c.type == TYPE_SERIES) return seriesTitle(c.name);
-        String n = c.name.replaceAll("(?i)\\s*[\\(\\[|:\\-]?\\s*(h\\.?\\s?26[45]|x26[45]|hevc|av1|fhd|full\\s*hd|uhd|qhd|hd|sd|4k|8k|2160p|1440p|1080p|720p|480p|360p|60fps|30fps)\\s*[\\)\\]]?\\s*$", "").trim();
+        String n = QUALITY_SUFFIX_PAT.matcher(c.name).replaceAll("").trim();
         return n.isEmpty() ? c.name : n;
     }
 
     static class ParseResult {
         int parsed;
         int lines, extinf, urls, skipped, groups, duplicates, hlsVariants, hlsSegments;
+        long skippedCheckpoint; // canais já importados antes da interrupção (retomada)
         boolean hlsStream;
         long bytes;
         String firstContent = "";
@@ -239,9 +337,9 @@ public class MainActivity extends Activity {
                 String p = part.trim();
                 if (p.isEmpty()) continue;
                 forms.add(p);
-                String main = p.replaceAll("\\([^)]*\\)", " ").trim();
+                String main = NF_PARENS.matcher(p).replaceAll(" ").trim();
                 if (!main.isEmpty()) forms.add(main);
-                Matcher m = Pattern.compile("\\(([^)]*)\\)").matcher(p);
+                Matcher m = NF_PAREN_CONTENT.matcher(p);
                 while (m.find()) if (!m.group(1).trim().isEmpty()) forms.add(m.group(1).trim());
             }
             boolean first = true;
@@ -271,22 +369,34 @@ public class MainActivity extends Activity {
                 "backup", "alt", "alternativo", "reserva", "servidor", "server",
                 "fonte", "source", "channel", "network", "pt", "br"));
 
+        static final Pattern NF_H265 = Pattern.compile("\\bh\\.?\\s?26[45]\\b");
+        static final Pattern NF_X265 = Pattern.compile("\\bx\\.?\\s?26[45]\\b");
+        static final Pattern NF_FULLHD = Pattern.compile("\\bfull\\s*hd\\b");
+        static final Pattern NF_BRACKETS = Pattern.compile("\\[[^]]*\\]");
+        static final Pattern NF_PARENS = Pattern.compile("\\([^)]*\\)");
+        static final Pattern NF_NON_ALNUM = Pattern.compile("[^a-z0-9]+");
+        static final Pattern NF_SPACES = Pattern.compile("\\s+");
+        static final Pattern NF_PAREN_CONTENT = Pattern.compile("\\(([^)]*)\\)");
+        static final Pattern NF_TRAILING_BRACKET = Pattern.compile("\\s*\\[[^]]*\\]\\s*$");
+        static final Pattern NF_ONLY_DIGITS = Pattern.compile("\\d+");
         static String normalizeName(String t) {
             if (t == null) return "";
             String n = Ch.norm(t);
             // v3.1: "H.265"/"H 265"/"x265" viram um token só removível —
             // antes viravam "h"+"265" e GLOBO RJ H.265 não unificava com FHD.
-            n = n.replaceAll("\\bh\\.?\\s?26[45]\\b", " h265 ");
-            n = n.replaceAll("\\bx\\.?\\s?26[45]\\b", " x265 ");
-            n = n.replaceAll("\\bfull\\s*hd\\b", " fhd ");
-            n = n.replaceAll("\\[[^]]*\\]", " ");
-            n = n.replaceAll("\\([^)]*\\)", " ");
+            if (n.contains("26")) {
+                n = NF_H265.matcher(n).replaceAll(" h265 ");
+                n = NF_X265.matcher(n).replaceAll(" x265 ");
+            }
+            if (n.contains("full")) n = NF_FULLHD.matcher(n).replaceAll(" fhd ");
+            if (n.indexOf('[') >= 0) n = NF_BRACKETS.matcher(n).replaceAll(" ");
+            if (n.indexOf('(') >= 0) n = NF_PARENS.matcher(n).replaceAll(" ");
             n = n.replace("&", " e ").replace("+", " plus ");
-            n = " " + n.replaceAll("[^a-z0-9]+", " ").trim() + " ";
+            n = " " + NF_NON_ALNUM.matcher(n).replaceAll(" ").trim() + " ";
             n = n.replace(" latin america ", " ").replace(" latino america ", " ")
                  .replace(" america latina ", " ").replace(" pt br ", " ");
             List<String> out = new ArrayList<>();
-            for (String tok : n.trim().split("\\s+")) {
+            for (String tok : NF_SPACES.split(n.trim())) {
                 if (tok.isEmpty() || DROP_TOKENS.contains(tok)) continue;
                 out.add(tok);
             }
@@ -359,7 +469,7 @@ public class MainActivity extends Activity {
                         "pipoca", "premium", "action", "junior", "jr", "money",
                         "novelas", "live", "2000"));
                 for (String t : extraToks)
-                    if (t.matches("\\d+") || distinguishing.contains(t)) return -1;
+                    if (NF_ONLY_DIGITS.matcher(t).matches() || distinguishing.contains(t)) return -1;
                 // Nome querido de um token só e curtinho (E!, OFF) só casa
                 // exato ou com descritor óbvio — "Kenan & Kel" não é E!.
                 if (a.tokens.size() == 1) {
@@ -412,7 +522,7 @@ public class MainActivity extends Activity {
             String t = line.trim();
             if (t.isEmpty() || t.startsWith("==") || t.startsWith("#")) continue;
             if (t.startsWith("- ")) t = t.substring(2).trim();
-            t = t.replaceAll("\\s*\\[[^]]*\\]\\s*$", "").trim();
+            t = NameFilter.NF_TRAILING_BRACKET.matcher(t).replaceAll("").trim();
             if (!t.isEmpty()) out.add(t);
         }
         return out;
@@ -423,7 +533,7 @@ public class MainActivity extends Activity {
     long totalChannels = 0, shownTotal = 0;
     static final int PAGE = 200;
     final Map<Integer, List<Ch>> pageCache = new HashMap<>();
-    volatile boolean importCancelled = false;
+    static volatile boolean importCancelled = false; // static: notificação do serviço também cancela
     Button cancelImportBtn;
     boolean selectAllFiltered = false;
     long selectAllTotal = 0;
@@ -457,7 +567,13 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
 
     LinearLayout root, content, pageChannels, pageInsert, pagePlayer, pageLogs;
-    Button refreshListsBtn; TextView savedListsStatus; boolean refreshingLists=false;
+    Button refreshListsBtn; TextView savedListsStatus;
+    Button ghBtn, pasteBtn, fileBtn;
+    final java.util.List<Button> providerUpdateBtns = new ArrayList<>();
+    String providersUiSig = "";
+    long lastProgressUiAt = 0;
+    boolean appForeground = false, syncUserMovedAway = false;
+    int syncStartNav = -1;
     LinearLayout providersBox; // v3.19 provedores organizados
     int reqBackupExport = 11, reqBackupImport = 12;
     Button liveEdgeBtn; boolean liveSeekableUi = false;
@@ -466,7 +582,17 @@ public class MainActivity extends Activity {
     EditText epgUrlIn; TextView epgStatus; Button epgRefreshBtn; boolean refreshingEpg=false; long epgCount=-1;
     ScrollView homeRowsScroll; LinearLayout homeRows; long homeRowsAt = 0;
     Button tabPlayer, tabChannels, tabInsert, tabLogs, tabLive, tabMyList;
-    int navDest = 1; // v3.6: 0 Home 1 Biblioteca 2 Ao vivo 3 Minha Lista 4 Configurações
+    int navDest = 0; // v3.22: 0 Início 1 Guia 2 Filmes 3 Minha Lista 4 Ajustes
+    boolean adultMode = false, adultUnlocked = false; // área reservada
+    TextView clockView; String clockShown = "";
+    LinearLayout heroFooter; TextView heroChan, heroProg, heroWhen;
+    ProgressBar heroBar; TextView ccBadge, hdBadge;
+    LinearLayout guidePreviewBox; Ch guidePreviewCh; int guidePreviewPos = -1;
+    TextView gpName, gpProg, gpWhen, gpSelo; ImageView gpImg; TextView gpLetter;
+    ProgressBar gpBar; Button gpWatchBtn, gpFavBtn, gpLiveBtn;
+    LinearLayout reservedRow; Button reservedBtn, reservedBackBtn, reservedLockBtn;
+    float videoZoom = 1f, videoPanX = 0f, videoPanY = 0f;
+    int dialogDepth = 0;
     GridView list;
     EditText search, urlIn, pasteIn;
     TextView status, nowPlaying, caption, insertStatus, channelsHeader, channelsSub, emptyText, logView;
@@ -474,10 +600,10 @@ public class MainActivity extends Activity {
     ImageButton playPauseBtn, prevBtn, nextBtn, favPlayerBtn;
     FrameLayout overlayControls; LinearLayout overlayTop, overlayBottom, overlayCenter;
     boolean controlsVisible = true, inPip = false;
-    final Runnable hideControlsTask = () -> setControlsVisible(false);
+    final Runnable hideControlsTask = this::hideControlsTick;
     final Runnable hideStatusTask = () -> { if (status != null) status.setVisibility(View.GONE); };
-    CheckBox autoRemoveBox;
-    CheckBox nameFilterBox;
+    Switch autoRemoveBox;
+    Switch nameFilterBox;
     Button nameSourceBtn, pickNamesBtn, cleanGradeBtn;
     EditText customNamesIn;
     boolean nameFilterOn = false, useCustomNames = false;
@@ -485,6 +611,7 @@ public class MainActivity extends Activity {
     String seriesKey = null, seriesName = null;
     Button typeAllBtn, typeLiveBtn, typeVodBtn, typeMovieBtn, typeSeriesBtn, seriesBackBtn;
     LinearLayout headerBar, tabsBar, playerRow, playerRow2, seekRow, iconRowView;
+    View topDividerView, navDividerView;
     ImageButton[] overlayIconBtns;
     ImageButton fsBtn, pipBtn, qualityBtn, subMenuBtn, liveCapBtn, aspectBtn, castBtn, headerCastBtn;
     // v3.9 Chromecast (SDK oficial, Default Media Receiver CC1AD845)
@@ -567,6 +694,50 @@ public class MainActivity extends Activity {
         return g;
     }
 
+    GradientDrawable cardBg() {
+        GradientDrawable g = rounded(CARD, CORNER_DP);
+        g.setStroke(dp(1), BORDER);
+        return g;
+    }
+    GradientDrawable pillBg(int color, int stroke) {
+        GradientDrawable g = rounded(color, 999);
+        if (stroke != 0) g.setStroke(dp(1), stroke);
+        return g;
+    }
+    TextView groupLabel(String t) {
+        TextView v = tv(t.toUpperCase(Locale.ROOT), 12, TEXT3);
+        v.setTypeface(null, Typeface.BOLD);
+        v.setLetterSpacing(0.08f);
+        v.setPadding(dp(2), dp(28), dp(2), dp(10));
+        return v;
+    }
+    LinearLayout settingsCard() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(cardBg());
+        c.setPadding(dp(14), dp(12), dp(14), dp(14));
+        return c;
+    }
+    void styleSwitch(Switch sw) {
+        sw.setTextColor(TEXT);
+        sw.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 15);
+        sw.setMinHeight(dp(48));
+        sw.setThumbTintList(new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{Color.WHITE, Color.rgb(200, 200, 200)}));
+        sw.setTrackTintList(new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{ACCENT, SURFACE2}));
+    }
+    TextView selo(String t, int bg, int fg) {
+        TextView v = tv(t, 11, fg);
+        v.setTypeface(null, Typeface.BOLD);
+        v.setSingleLine(true);
+        v.setBackground(rounded(bg, 6));
+        v.setPadding(dp(7), dp(2), dp(7), dp(2));
+        return v;
+    }
+
     Button btn(String t, boolean primary) {
         Button b = new Button(this);
         b.setText(t);
@@ -577,7 +748,8 @@ public class MainActivity extends Activity {
         b.setTextColor(primary ? ON_ACCENT : TEXT);
         b.setTypeface(null, primary ? Typeface.BOLD : Typeface.NORMAL);
         b.setAllCaps(false);
-        b.setBackground(rounded(primary ? ACCENT : SURFACE2, CORNER_DP));
+        GradientDrawable bg = pillBg(primary ? ACCENT : CARD, primary ? 0 : BORDER);
+        b.setBackground(bg);
         b.setLetterSpacing(0.02f);
         b.setPadding(dp(SPACE_DP), dp(SPACE_DP), dp(SPACE_DP), dp(SPACE_DP));
         b.setMinHeight(dp(44));
@@ -600,8 +772,9 @@ public class MainActivity extends Activity {
         e.setHintTextColor(Color.rgb(125, 125, 125));
         e.setTextColor(TEXT);
         e.setTextSize(17);
-        e.setBackground(rounded(SURFACE, 10));
-        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable bg = pillBg(CARD, BORDER);
+        e.setBackground(bg);
+        e.setPadding(dp(16), dp(10), dp(16), dp(10));
         return e;
     }
 
@@ -663,44 +836,49 @@ public class MainActivity extends Activity {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
-        root.setPadding(dp(14), dp(8), dp(14), dp(4));
+        root.setPadding(dp(16), 0, dp(16), 0);
         setContentView(root);
 
-        // Header compacto (fonte grande do sistema não pode comer a tela)
+        // Topbar da prévia: wordmark Lume(900)+TV vermelho, relógio
+        // tabular à direita, Cast circular 40 em #161616, borda inferior.
         LinearLayout header = new LinearLayout(this);
         headerBar = header;
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView mark = tv("▶", 15, ON_ACCENT);
-        mark.setGravity(Gravity.CENTER);
-        mark.setBackground(rounded(ACCENT, 8));
-        mark.setPadding(dp(8), dp(2), dp(8), dp(2));
-        header.addView(mark);
-        TextView title = tv("", 24, TEXT);
-        title.setText(android.text.Html.fromHtml("&nbsp;Lume<font color=\"#E50914\">TV</font>"));
-        title.setTypeface(null, Typeface.BOLD);
+        TextView title = tv("", 22, TEXT);
+        title.setText(android.text.Html.fromHtml("Lume<font color=\"#E50914\">TV</font>"));
+        title.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
         title.setLetterSpacing(-0.02f);
         title.setSingleLine(true);
+        title.setPadding(0, 0, 0, 0);
         header.addView(title);
-        TextView ver = tv("  v" + VERSION, 12, ACCENT_SOFT);
-        ver.setSingleLine(true);
-        header.addView(ver);
         View spacer = new View(this);
         header.addView(spacer, lpW(0, 1, 1));
+        clockView = tv("", 14, TEXT2);
+        clockView.setSingleLine(true);
+        clockView.setFontFeatureSettings("tnum");
+        clockView.setPadding(0, 0, dp(12), 0);
+        header.addView(clockView);
         headerCastBtn = new ImageButton(this);
         headerCastBtn.setImageResource(R.drawable.ic_cast);
         headerCastBtn.setContentDescription("Transmitir para TV (Chromecast)");
         headerCastBtn.setColorFilter(Color.WHITE);
-        headerCastBtn.setBackground(rounded(SURFACE2, 6));
-        headerCastBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
+        GradientDrawable castBg = new GradientDrawable();
+        castBg.setShape(GradientDrawable.OVAL);
+        castBg.setColor(CARD); castBg.setStroke(dp(1), BORDER);
+        headerCastBtn.setBackground(castBg);
+        headerCastBtn.setPadding(dp(9), dp(9), dp(9), dp(9));
         headerCastBtn.setOnClickListener(v -> castDialog());
-        header.addView(headerCastBtn, lp(dp(52), dp(40)));
+        header.addView(headerCastBtn, lp(dp(40), dp(40)));
+        // atualizar vive em Ajustes > Sistema (topbar limpa, como a prévia)
         headerUpdateBtn = btn("↻", false);
-        headerUpdateBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 17);
-        headerUpdateBtn.setPadding(dp(10), dp(2), dp(10), dp(2));
-        headerUpdateBtn.setContentDescription("Procurar atualizações");
         headerUpdateBtn.setOnClickListener(v -> checkUpdates(true));
-        header.addView(headerUpdateBtn, lp(dp(52), dp(40)));
-        root.addView(header, lp(-1, dp(40)));
+        root.addView(header, lp(-1, dp(56)));
+        View topDivider = new View(this);
+        topDividerView = topDivider;
+        topDivider.setBackgroundColor(BORDER);
+        LinearLayout.LayoutParams tdp = lp(-1, dp(1));
+        tdp.leftMargin = -dp(16); tdp.rightMargin = -dp(16);
+        root.addView(topDivider, tdp);
 
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -716,34 +894,43 @@ public class MainActivity extends Activity {
         tabs.setPadding(0, dp(4), 0, dp(2));
         // v3.6 navegação premium em 5 seções (logs/playlist vivem em
         // Configurações; nenhuma função removida)
-        tabPlayer = btn("Home", false);
-        tabChannels = btn("Biblioteca", false);
-        tabLive = btn("Ao vivo", false);
+        tabPlayer = btn("Início", false);
+        tabChannels = btn("Guia", false);
+        tabLive = btn("Filmes", false);
         tabMyList = btn("Minha Lista", false);
-        tabInsert = btn("Configurações", false);
-        tabLogs = btn("Logs", false); // acessado dentro de Configurações
+        tabInsert = btn("Ajustes", false);
+        tabLogs = btn("Logs", false); // acessado dentro de Ajustes
         Button[] allTabs = {tabPlayer, tabChannels, tabLive, tabMyList, tabInsert};
-        int[] navIcons = {R.drawable.ic_home, R.drawable.ic_library, R.drawable.ic_live,
-                R.drawable.ic_list, R.drawable.ic_settings};
+        int[] navIcons = {R.drawable.ic_nav_home, R.drawable.ic_nav_guide,
+                R.drawable.ic_nav_film, R.drawable.ic_nav_list, R.drawable.ic_nav_settings};
         for (int i = 0; i < allTabs.length; i++) {
             allTabs[i].setCompoundDrawablesWithIntrinsicBounds(0, navIcons[i], 0, 0);
             allTabs[i].setCompoundDrawablePadding(dp(2));
         }
-        tabs.setBackgroundColor(Color.BLACK);
+        // Barra inferior #0A0A0A com borda superior, ~68dp, ícone linear
+        // 22 + rótulo 11/700 em DIP (fonte grande não quebra o rótulo).
+        tabs.setBackgroundColor(NAVBG);
         tabs.setPadding(0, dp(6), 0, dp(6));
         for (int i = 0; i < allTabs.length; i++) {
             allTabs[i].setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 11);
+            allTabs[i].setTypeface(null, Typeface.BOLD);
             allTabs[i].setEllipsize(null);
-            allTabs[i].setPadding(dp(1), dp(2), dp(1), dp(2));
-            allTabs[i].setMinHeight(dp(60));
+            allTabs[i].setSingleLine(true);
+            allTabs[i].setPadding(dp(1), dp(4), dp(1), dp(2));
+            allTabs[i].setMinHeight(dp(56));
             allTabs[i].setBackgroundColor(Color.TRANSPARENT);
-            LinearLayout.LayoutParams p = lpW(0, dp(60), 1);
+            LinearLayout.LayoutParams p = lpW(0, dp(56), 1);
             tabs.addView(allTabs[i], p);
         }
         View navDivider = new View(this);
-        navDivider.setBackgroundColor(SURFACE2);
-        root.addView(navDivider, lp(-1, 1));
-        root.addView(tabs);
+        navDividerView = navDivider;
+        navDivider.setBackgroundColor(BORDER);
+        LinearLayout.LayoutParams ndp = lp(-1, dp(1));
+        ndp.leftMargin = -dp(16); ndp.rightMargin = -dp(16);
+        root.addView(navDivider, ndp);
+        LinearLayout.LayoutParams tbp = lp(-1, dp(68));
+        tbp.leftMargin = -dp(16); tbp.rightMargin = -dp(16);
+        root.addView(tabs, tbp);
         tabPlayer.setOnClickListener(v -> goNav(0));
         tabChannels.setOnClickListener(v -> goNav(1));
         tabLive.setOnClickListener(v -> goNav(2));
@@ -759,23 +946,40 @@ public class MainActivity extends Activity {
         handler.postDelayed(tickTask, 600);
         log("LumeTV v" + VERSION + " aberto (Android " + Build.VERSION.RELEASE + ")");
         // v3.7 abertura defensiva: nenhum passo secundário derruba o app
-        try { migrateLegacyAsync(); } catch (Exception e) { log("Abertura: migração falhou: " + e); }
+        boolean resumedSync = false;
+        try { resumedSync = resumeInterruptedSyncIfAny("abertura do app"); }
+        catch (Exception e) { log("Abertura: retomada de sincronização falhou: " + e); }
+        if (!resumedSync) {
+            try { migrateLegacyAsync(); } catch (Exception e) { log("Abertura: migração falhou: " + e); }
+        }
         try { logFilterCounts("abertura"); } catch (Exception e) { log("Abertura: contagens falharam: " + e); }
         try { if (totalChannels == 0) goNav(4); else goNav(0); }
         catch (Exception e) { log("Abertura: navegação inicial falhou: " + e); try { show(pageChannels); } catch (Exception ignored) {} }
         try { refresh(); } catch (Exception e) { log("Abertura: refresh falhou: " + e); }
         // v3.10: Cast NÃO inicia na abertura (quebrou a v3.9); só ao tocar no botão Cast
         try { checkUpdates(false); } catch (Exception e) { log("Abertura: checagem de atualização falhou: " + e); }
-        try { maybeAutoRefreshLists(); } catch (Exception e) { log("Abertura: listas salvas falhou: " + e); }
+        if (!resumedSync && activeSyncJob == null) {
+            try { maybeAutoRefreshLists(); } catch (Exception e) { log("Abertura: listas salvas falhou: " + e); }
+        }
+        try { syncUiState(); } catch (Exception ignored) {}
+        handler.postDelayed(this::pokeControls, 800);
         try { maybeAutoRefreshEpg(); } catch (Exception e) { log("Abertura: EPG falhou: " + e); }
     }
 
     /** v3.6: navegação nas 5 seções; cada destino configura o filtro
      *  real da biblioteca (nada de tela falsa). */
     void goNav(int dest) {
+        if (activeSyncJob != null && dest != syncStartNav) syncUserMovedAway = true;
+        // trocar de aba sai da área reservada (sessão do PIN continua
+        // desbloqueada até bloquear/fechar, mas nada dela fica na tela)
+        if (adultMode) {
+            adultMode = false; selectMode = false; selectedUrls.clear();
+            if (currentCh != null && currentCh.adult) stopPlayback(true);
+        }
         navDest = dest;
-        if (dest == 1) { selType = -1; favOnly = false; seriesKey = null; seriesName = null; }
-        else if (dest == 2) { selType = 0; favOnly = false; seriesKey = null; seriesName = null; }
+        if (dest == 4) { updateSavedListsUi(); syncUiState(); }
+        if (dest == 1) { selType = 0; favOnly = false; seriesKey = null; seriesName = null; }
+        else if (dest == 2) { selType = 1; favOnly = false; seriesKey = null; seriesName = null; }
         else if (dest == 3) { selType = -1; favOnly = true; seriesKey = null; seriesName = null; }
         if (dest == 0) { show(pagePlayer); refreshHomeRows(false); }
         else if (dest == 4) show(pageInsert);
@@ -798,18 +1002,12 @@ public class MainActivity extends Activity {
         for (int i = 0; i < tabs.length; i++) {
             if (tabs[i] == null) continue;
             boolean sel = i == navDest && p != pageLogs;
-            // selecionado: texto branco + sublinhado vermelho (sem oval gigante)
-            // v3.18: destino ativo em pílula discreta com borda vermelha
-            // (inspirado na navegação de TV do StreamVault, sem copiar asset)
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(sel ? SURFACE2 : Color.TRANSPARENT);
-            bg.setCornerRadius(dp(CORNER_DP));
-            if (sel) bg.setStroke(dp(1), ACCENT);
-            tabs[i].setBackground(bg);
-            tabs[i].setTextColor(sel ? TEXT : MUTED);
-            tabs[i].setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
+            // prévia: ativo branco com ícone vermelho; inativo #6F6F6F
+            tabs[i].setBackgroundColor(Color.TRANSPARENT);
+            tabs[i].setTextColor(sel ? TEXT : TEXT3);
+            tabs[i].setTypeface(null, Typeface.BOLD);
             tabs[i].setCompoundDrawableTintList(
-                    android.content.res.ColorStateList.valueOf(sel ? ACCENT : MUTED));
+                    android.content.res.ColorStateList.valueOf(sel ? ACCENT : TEXT3));
         }
     }
 
@@ -827,12 +1025,17 @@ public class MainActivity extends Activity {
 
         String lastName = prefs.getString("lastName", "");
         String lastUrl = prefs.getString("lastUrl", "");
+        // último item da área reservada não aparece no Início
+        if (!lastUrl.isEmpty() && dbCount(
+                "SELECT COUNT(*) FROM channels WHERE url=? AND COALESCE(is_adult,0)=1",
+                new String[]{lastUrl}) > 0) { lastName = ""; lastUrl = ""; }
         long resumePos = lastUrl.isEmpty() ? 0 : savedProgress(lastUrl);
         // Sem último, procura o on demand assistido mais recente
         if (lastUrl.isEmpty()) {
             try (Cursor cur = db.rawQuery(
                     "SELECT c.name,c.url,p.pos FROM progress p JOIN channels c ON c.url=p.url "
-                    + "WHERE p.pos>10000 ORDER BY p.ts DESC LIMIT 1", null)) {
+                    + "WHERE p.pos>10000 AND COALESCE(c.is_adult,0)=0 "
+                    + "ORDER BY p.ts DESC LIMIT 1", null)) {
                 if (cur.moveToFirst()) {
                     lastName = cur.getString(0); lastUrl = cur.getString(1);
                     resumePos = cur.getLong(2);
@@ -857,40 +1060,17 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
             play(rc != null ? rc : new Ch(resumeName, "", resumeUrl));
         });
-        // v3.6 Home: continuar assistindo + atalhos reais de categoria
-        TextView homeTitle = tv("Continuar assistindo", 22, TEXT);
+        // v3.22 Início (prévia): o hero tocável É o player (300dp),
+        // depois Continuar assistindo / Ao vivo agora / Em alta.
+        // Sem título nem fileira de atalhos antigos. Objetos mantidos
+        // fora da tela porque fullscreen/PiP alternam a visibilidade.
+        TextView homeTitle = tv("", 22, TEXT);
         homeTitleView = homeTitle;
-        homeTitle.setTypeface(null, Typeface.BOLD);
-        homeTitle.setPadding(0, dp(6), 0, 0);
-        pagePlayer.addView(homeTitle);
-        TextView homeSub = tv("Teu último canal ou episódio, direto ao ponto.", 13, MUTED);
+        TextView homeSub = tv("", 13, MUTED);
         homeSubView = homeSub;
-        homeSub.setPadding(0, 0, 0, dp(2));
-        pagePlayer.addView(homeSub);
-        pagePlayer.addView(resumeBtn, lpM(-1, -2, 6));
         HorizontalScrollView homeScroll = new HorizontalScrollView(this);
         homeScrollView = homeScroll;
-        homeScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout homeRow = new LinearLayout(this);
-        String[][] shortcuts = {{"Ao vivo", "2"}, {"Filmes", "5"}, {"Séries", "6"},
-                {"On Demand", "7"}, {"Minha Lista", "3"}, {"Biblioteca", "1"}};
-        for (String[] sc : shortcuts) {
-            Button b = btn(sc[0], false);
-            b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
-            b.setEllipsize(null);
-            final int code = Integer.parseInt(sc[1]);
-            b.setOnClickListener(v -> {
-                if (code <= 3) { goNav(code); return; }
-                navDest = 1; favOnly = false; seriesKey = null; seriesName = null;
-                selType = code == 5 ? 1 : code == 6 ? 2 : 3;
-                show(pageChannels); syncChips(); refresh();
-            });
-            LinearLayout.LayoutParams bp = lp(-2, dp(40));
-            bp.rightMargin = dp(8);
-            homeRow.addView(b, bp);
-        }
-        homeScroll.addView(homeRow);
-        pagePlayer.addView(homeScroll, lpM(-1, dp(44), 6));
+        resumeBtn.setVisibility(View.GONE);
         videoFrame = new FrameLayout(this);
         // v3.6: recalcula a superfície a CADA mudança de tamanho do
         // container (rotação/tela cheia/PiP) — antes só postDelayed e a
@@ -941,7 +1121,7 @@ public class MainActivity extends Activity {
         overlayTop = new LinearLayout(this);
         overlayTop.setOrientation(LinearLayout.VERTICAL);
         overlayTop.setPadding(dp(16), dp(12), dp(16), dp(8));
-        playerTitle = tv("Nenhum canal", 18, TEXT);
+        playerTitle = tv("Escolhe um canal ou filme", 18, TEXT);
         playerTitle.setTypeface(null, Typeface.BOLD);
         playerTitle.setSingleLine(true);
         playerTitle.setEllipsize(TextUtils.TruncateAt.END);
@@ -952,6 +1132,11 @@ public class MainActivity extends Activity {
         playerMeta.setPadding(0, dp(2), 0, 0);
         overlayTop.addView(playerTitle);
         overlayTop.addView(playerMeta);
+        // selos CC/HD só quando conhecidos (nunca fingir legenda)
+        ccBadge = selo("CC", Color.WHITE, Color.BLACK);
+        ccBadge.setVisibility(View.GONE);
+        hdBadge = selo("HD", Color.argb(160, 0, 0, 0), Color.WHITE);
+        hdBadge.setVisibility(View.GONE);
         overlayControls.addView(overlayTop,
                 new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
@@ -960,6 +1145,11 @@ public class MainActivity extends Activity {
         overlayCenter.setGravity(Gravity.CENTER);
         prevBtn = iconBtn(R.drawable.ic_prev, "Canal anterior", 52, false);
         playPauseBtn = iconBtn(R.drawable.ic_play, "Tocar ou pausar", 72, true);
+        GradientDrawable playBg = new GradientDrawable();
+        playBg.setShape(GradientDrawable.OVAL);
+        playBg.setColor(Color.WHITE);
+        playPauseBtn.setBackground(playBg);
+        playPauseBtn.setColorFilter(Color.BLACK);
         nextBtn = iconBtn(R.drawable.ic_next, "Próximo canal", 52, false);
         prevBtn.setOnClickListener(v -> { pokeControls();
             if (currentCh != null && currentCh.type != TYPE_LIVE) { seekBy(-10000); toast("−10s"); }
@@ -969,7 +1159,7 @@ public class MainActivity extends Activity {
             else zap(1); });
         playPauseBtn.setOnClickListener(v -> {
             if (isCasting()) { remoteToggle(); pokeControls(); return; }
-            if (player == null || currentCh == null) { toast("Escolhe um canal na Biblioteca"); return; }
+            if (player == null || currentCh == null) { toast("Escolhe um canal no Guia"); return; }
             if (player.isPlaying()) {
                 player.pause();
                 if (currentCh.type == TYPE_LIVE)
@@ -996,7 +1186,6 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(-2, -2,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         stLp.bottomMargin = dp(118);
-        overlayControls.addView(status, stLp);
 
         retryBtn = btn("Tentar de novo", true);
         retryBtn.setVisibility(View.GONE);
@@ -1004,7 +1193,6 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams rtLp = new FrameLayout.LayoutParams(-2, dp(48),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         rtLp.bottomMargin = dp(150);
-        overlayControls.addView(retryBtn, rtLp);
 
         // baixo: seek (VOD) + fileira de ícones
         overlayBottom = new LinearLayout(this);
@@ -1017,7 +1205,13 @@ public class MainActivity extends Activity {
         seekBar = new SeekBar(this);
         seekBar.setMax(1000);
         seekBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
-        seekBar.setThumbTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        seekBar.setProgressBackgroundTintList(
+                android.content.res.ColorStateList.valueOf(Color.argb(90, 255, 255, 255)));
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setColor(Color.WHITE);
+        thumb.setSize(dp(16), dp(16));
+        seekBar.setThumb(thumb);
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar sb, int prog, boolean fromUser) {
                 pokeControls();
@@ -1103,14 +1297,28 @@ public class MainActivity extends Activity {
         LinearLayout topRow = new LinearLayout(this);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
         overlayTop.removeView(playerTitle);
+        ImageButton backBtn = iconBtn(R.drawable.ic_back, "Voltar", 40, false);
+        backBtn.setOnClickListener(v -> {
+            pokeControls();
+            if (fullscreen) toggleFullscreen();
+            else goNav(currentCh != null && currentCh.type != TYPE_LIVE ? 2 : 1);
+        });
+        LinearLayout.LayoutParams bkLp = lp(dp(40), dp(40)); bkLp.rightMargin = dp(6);
+        topRow.addView(backBtn, bkLp);
         topRow.addView(playerTitle, lpW(0, -2, 1));
         LinearLayout.LayoutParams badgeLp = lp(-2, -2); badgeLp.leftMargin = dp(8);
         topRow.addView(liveBadge, badgeLp);
+        LinearLayout.LayoutParams ccLp = lp(-2, -2); ccLp.leftMargin = dp(6);
+        topRow.addView(ccBadge, ccLp);
+        LinearLayout.LayoutParams hdLp = lp(-2, -2); hdLp.leftMargin = dp(6);
+        topRow.addView(hdBadge, hdLp);
+        LinearLayout.LayoutParams castLp = lp(dp(40), dp(40)); castLp.leftMargin = dp(8);
+        topRow.addView(castBtn, castLp);
         overlayTop.addView(topRow, 0);
         // Botões com peso: dividem a largura disponível em qualquer tela/
         // fonte, alvo de toque >=48dp em telas comuns e NENHUM cortado.
         overlayIconBtns = new ImageButton[]{favPlayerBtn, qualityBtn, subMenuBtn,
-                liveCapBtn, aspectBtn, castBtn, pipBtn, fsBtn};
+                liveCapBtn, aspectBtn, pipBtn, fsBtn};
         for (ImageButton b : overlayIconBtns) {
             LinearLayout.LayoutParams bp = lpW(0, dp(52), 1); bp.leftMargin = dp(2);
             b.setMinimumWidth(dp(44)); b.setMinimumHeight(dp(52));
@@ -1122,6 +1330,41 @@ public class MainActivity extends Activity {
         overlayControls.addView(overlayBottom,
                 new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         videoFrame.addView(overlayControls, new FrameLayout.LayoutParams(-1, -1));
+        // rodapé do hero (controles escondidos): canal, programa, horário,
+        // progresso — some quando os controles aparecem
+        heroFooter = new LinearLayout(this);
+        heroFooter.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable heroGrad = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.TRANSPARENT, Color.argb(215, 0, 0, 0)});
+        heroFooter.setBackground(heroGrad);
+        heroFooter.setPadding(dp(16), dp(28), dp(16), dp(14));
+        heroChan = tv("", 12, ACCENT_SOFT);
+        heroChan.setTypeface(null, Typeface.BOLD);
+        heroChan.setLetterSpacing(0.06f);
+        heroChan.setSingleLine(true); heroChan.setEllipsize(TextUtils.TruncateAt.END);
+        heroChan.setPadding(0, 0, 0, 0);
+        heroProg = tv("", 20, TEXT);
+        heroProg.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
+        heroProg.setSingleLine(true); heroProg.setEllipsize(TextUtils.TruncateAt.END);
+        heroProg.setPadding(0, dp(2), 0, 0);
+        heroWhen = tv("", 13, TEXT2);
+        heroWhen.setSingleLine(true); heroWhen.setEllipsize(TextUtils.TruncateAt.END);
+        heroWhen.setPadding(0, dp(2), 0, 0);
+        heroBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        heroBar.setMax(1000);
+        heroBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        heroBar.setProgressBackgroundTintList(
+                android.content.res.ColorStateList.valueOf(Color.argb(70, 255, 255, 255)));
+        heroFooter.addView(heroChan);
+        heroFooter.addView(heroProg);
+        heroFooter.addView(heroWhen);
+        LinearLayout.LayoutParams hbLp = lp(-1, dp(4)); hbLp.topMargin = dp(8);
+        heroFooter.addView(heroBar, hbLp);
+        heroFooter.setVisibility(View.GONE);
+        videoFrame.addView(heroFooter, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        videoFrame.addView(status, stLp);
+        videoFrame.addView(retryBtn, rtLp);
         fsExitBtn = btn("Sair da tela cheia", true);
         fsExitBtn.setVisibility(View.GONE);
         fsExitBtn.setOnClickListener(v -> toggleFullscreen());
@@ -1129,26 +1372,56 @@ public class MainActivity extends Activity {
         caption.bringToFront();
         overlayControls.bringToFront();
 
+        // v3.22 gestos do player: toque único alterna os controles de
+        // verdade (overlay inteiro), somem sozinhos em ~3,5s mesmo
+        // pausado; pinça dá zoom na superfície (legenda/controles não
+        // escalam), arrasto move quando zoom>1; duplo toque alterna
+        // zoom 1x <-> 1,8x (seek/zap seguem nos botões).
+        final ScaleGestureDetector pinch = new ScaleGestureDetector(this,
+                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override public boolean onScale(ScaleGestureDetector d) {
+                setVideoZoom(videoZoom * d.getScaleFactor());
+                return true;
+            }
+        });
         final GestureDetector gd = new GestureDetector(this,
                 new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent e) { return true; }
             @Override public boolean onDoubleTap(MotionEvent e) {
-                if (player == null || currentCh == null) return true;
-                boolean left = e.getX() < videoFrame.getWidth() / 2f;
-                if (currentCh.type != TYPE_LIVE) {
-                    seekBy(left ? -10000 : 10000);
-                    toast(left ? "−10s" : "+10s");
-                } else zap(left ? -1 : 1);
+                if (videoZoom > 1.05f) setVideoZoom(1f);
+                else setVideoZoom(1.8f);
+                showStatus(videoZoom > 1.05f
+                        ? "Zoom " + String.format(Locale.ROOT, "%.1fx", videoZoom)
+                                + " — arrasta pra mover, duplo toque volta"
+                        : "Zoom desligado", TEXT, true);
                 pokeControls();
                 return true;
             }
+            @Override public boolean onScroll(MotionEvent e1, MotionEvent e2,
+                    float dx, float dy) {
+                if (videoZoom <= 1.01f || pinch.isInProgress()) return false;
+                videoPanX -= dx; videoPanY -= dy;
+                applyVideoZoom();
+                return true;
+            }
             @Override public boolean onSingleTapConfirmed(MotionEvent e) {
-                setControlsVisible(!controlsVisible);
-                if (controlsVisible) pokeControls();
+                if (pinch.isInProgress()) return true;
+                if (controlsVisible) {
+                    handler.removeCallbacks(hideControlsTask);
+                    setControlsVisible(false);
+                } else pokeControls();
                 return true;
             }
         });
-        videoFrame.setOnTouchListener((v, e) -> gd.onTouchEvent(e));
+        View.OnTouchListener playerTouch = (v, e) -> {
+            if (inPip) return false;
+            pinch.onTouchEvent(e);
+            gd.onTouchEvent(e);
+            return true;
+        };
+        videoFrame.setOnTouchListener(playerTouch);
+        // área vazia do overlay também alterna (botões consomem antes)
+        overlayControls.setOnTouchListener(playerTouch);
         // v3.8: em retrato o player tem altura da proporção do vídeo
         // (16:9 até saber o tamanho real), não estica pra tela toda.
         pagePlayer.addView(videoFrame, lpM(-1, dp(HOME_PLAYER_H_DP), SPACE_DP));
@@ -1183,21 +1456,131 @@ public class MainActivity extends Activity {
         if (vis) {
             overlayControls.setVisibility(View.VISIBLE);
             overlayControls.animate().alpha(1f).setDuration(180).start();
+            if (heroFooter != null) heroFooter.setVisibility(View.GONE);
         } else {
             overlayControls.animate().alpha(0f).setDuration(250)
                     .withEndAction(() -> {
                         if (!controlsVisible) overlayControls.setVisibility(View.INVISIBLE);
                     }).start();
+            updateHeroFooter();
         }
     }
 
-    /** Mostra controles e agenda sumir em 3s se estiver tocando. */
+    /** Mostra controles e agenda sumir em ~3,5s sem toque — mesmo
+     *  pausado. Qualquer toque/botão renova (pokeControls). Menu ou
+     *  diálogo aberto segura os controles. */
     void pokeControls() {
         if (inPip) return;
         setControlsVisible(true);
         handler.removeCallbacks(hideControlsTask);
-        if (player != null && player.isPlaying())
-            handler.postDelayed(hideControlsTask, 3000);
+        handler.postDelayed(hideControlsTask, 3500);
+    }
+    void hideControlsTick() {
+        // diálogo/menu aberto ou arrastando o seek: reagenda em vez de sumir
+        if (dialogDepth > 0 || seeking) { handler.postDelayed(hideControlsTask, 1500); return; }
+        setControlsVisible(false);
+    }
+
+    void setVideoZoom(float z) {
+        videoZoom = Math.max(1f, Math.min(3f, z));
+        if (videoZoom <= 1.01f) { videoZoom = 1f; videoPanX = 0; videoPanY = 0; }
+        applyVideoZoom();
+    }
+    void applyVideoZoom() {
+        if (videoSurface == null || videoFrame == null) return;
+        float maxX = Math.max(0, (videoSurface.getWidth() * videoZoom
+                - videoFrame.getWidth()) / 2f);
+        float maxY = Math.max(0, (videoSurface.getHeight() * videoZoom
+                - videoFrame.getHeight()) / 2f);
+        videoPanX = Math.max(-maxX, Math.min(maxX, videoPanX));
+        videoPanY = Math.max(-maxY, Math.min(maxY, videoPanY));
+        videoSurface.setPivotX(videoSurface.getWidth() / 2f);
+        videoSurface.setPivotY(videoSurface.getHeight() / 2f);
+        videoSurface.setScaleX(videoZoom);
+        videoSurface.setScaleY(videoZoom);
+        videoSurface.setTranslationX(videoPanX);
+        videoSurface.setTranslationY(videoPanY);
+    }
+    void resetVideoZoom() { videoZoom = 1f; videoPanX = 0; videoPanY = 0; applyVideoZoom(); }
+
+    /** Rodapé do hero no Início (controles escondidos, fora da tela cheia). */
+    void updateHeroFooter() {
+        if (heroFooter == null) return;
+        boolean show = !controlsVisible && !fullscreen && !inPip && navDest == 0
+                && (currentCh == null || !currentCh.adult);
+        if (!show) { heroFooter.setVisibility(View.GONE); return; }
+        if (currentCh == null) {
+            heroChan.setText("LUMETV");
+            heroProg.setText("Escolhe um canal ou filme");
+            heroWhen.setText("Guia pra ao vivo  •  Filmes pra on demand");
+            heroBar.setVisibility(View.GONE);
+            heroFooter.setVisibility(View.VISIBLE);
+            heroFooter.bringToFront();
+            return;
+        }
+        Ch c = currentCh;
+        heroChan.setText((c.type == TYPE_LIVE ? "● AO VIVO  " : "")
+                + displayName(c).toUpperCase(Locale.ROOT));
+        if (c.type == TYPE_LIVE && !c.epgNow.isEmpty()) {
+            heroProg.setText(c.epgNow);
+            String when = epgClock(c.epgStart) + "–" + epgClock(c.epgStop);
+            if (!c.epgNext.isEmpty())
+                when += "  •  A seguir: " + c.epgNext + " · " + epgClock(c.epgNextStart);
+            heroWhen.setText(when);
+            long now = System.currentTimeMillis();
+            heroBar.setProgress(c.epgStop > c.epgStart
+                    ? (int) (1000L * Math.max(0, Math.min(now - c.epgStart,
+                            c.epgStop - c.epgStart)) / (c.epgStop - c.epgStart)) : 0);
+            heroBar.setVisibility(View.VISIBLE);
+        } else if (c.type != TYPE_LIVE && player != null && player.getDuration() > 0) {
+            heroProg.setText(displayName(c));
+            long pos = player.getCurrentPosition(), dur = player.getDuration();
+            heroWhen.setText(fmtTime(pos) + " de " + fmtTime(dur)
+                    + "  •  faltam " + fmtTime(Math.max(0, dur - pos)));
+            heroBar.setProgress((int) (1000L * pos / Math.max(1, dur)));
+            heroBar.setVisibility(View.VISIBLE);
+        } else {
+            heroProg.setText(displayName(c));
+            heroWhen.setText(c.group == null ? "" : c.group);
+            heroBar.setVisibility(View.GONE);
+        }
+        heroFooter.setVisibility(View.VISIBLE);
+        heroFooter.bringToFront();
+        if (caption != null && caption.getVisibility() == View.VISIBLE) caption.bringToFront();
+        if (subtitleView != null) subtitleView.bringToFront();
+        if (status != null && status.getVisibility() == View.VISIBLE) status.bringToFront();
+    }
+    void updatePlayerBadges() {
+        if (ccBadge != null) {
+            boolean cc = !extSubs.isEmpty()
+                    || (player != null && currentCh != null && countTextTracks() > 0)
+                    || (currentCh != null && ccKnown(currentCh.url) == 1);
+            ccBadge.setVisibility(cc ? View.VISIBLE : View.GONE);
+        }
+        if (hdBadge != null) {
+            boolean hd = currentCh != null && qualityRank(currentCh) >= 2
+                    && Ch.norm(currentCh.name).matches(".*\b(hd|fhd|1080|720|4k|uhd)\b.*");
+            hdBadge.setText(currentCh != null && qualityRank(currentCh) == 4 ? "4K" : "HD");
+            hdBadge.setVisibility(hd ? View.VISIBLE : View.GONE);
+        }
+    }
+    /** 1=tem faixa conhecida, -1=sem faixa conhecida, 0=não sabe. */
+    int ccKnown(String url) {
+        if (url == null) return 0;
+        if (prefs.getStringSet("ccKnownUrls", java.util.Collections.emptySet()).contains(url)) return 1;
+        if (prefs.getStringSet("ccNoneUrls", java.util.Collections.emptySet()).contains(url)) return -1;
+        return 0;
+    }
+    void rememberCc(String url, boolean has) {
+        if (url == null || url.isEmpty()) return;
+        java.util.Set<String> yes = new HashSet<>(
+                prefs.getStringSet("ccKnownUrls", java.util.Collections.emptySet()));
+        java.util.Set<String> no = new HashSet<>(
+                prefs.getStringSet("ccNoneUrls", java.util.Collections.emptySet()));
+        if (has) { yes.add(url); no.remove(url); } else { no.add(url); yes.remove(url); }
+        if (yes.size() > 400) yes = new HashSet<>(new ArrayList<>(yes).subList(yes.size() - 400, yes.size()));
+        if (no.size() > 400) no = new HashSet<>(new ArrayList<>(no).subList(no.size() - 400, no.size()));
+        prefs.edit().putStringSet("ccKnownUrls", yes).putStringSet("ccNoneUrls", no).apply();
     }
 
     void showStatus(String text, int color, boolean autoHide) {
@@ -1343,6 +1726,8 @@ public class MainActivity extends Activity {
                     }, 30000);
                     if (retryBtn != null) retryBtn.setVisibility(View.GONE);
                     int subs = countTextTracks();
+                    if (currentCh != null) rememberCc(currentCh.url, subs > 0);
+                    updatePlayerBadges();
                     showStatus(subs > 0
                             ? "Legenda disponível (" + subs + (subs == 1 ? " faixa" : " faixas") + ")"
                             : "Sem faixa de legenda neste canal",
@@ -1357,14 +1742,14 @@ public class MainActivity extends Activity {
                         scheduleLiveReconnect("fim da transmissão (STATE_ENDED)");
                     else {
                         showStatus("Fim da transmissão", TEXT, false);
-                        setControlsVisible(true);
+                        pokeControls();
                     }
                 }
             }
             @Override public void onIsPlayingChanged(boolean isPlaying) {
                 updateKeepScreenOn();
                 playPauseBtn.setImageResource(isPlaying ? R.drawable.ic_pause : R.drawable.ic_play);
-                if (isPlaying) pokeControls(); else { handler.removeCallbacks(hideControlsTask); setControlsVisible(true); }
+                pokeControls(); // some sozinho em ~3,5s mesmo pausado
                 if (!isPlaying) saveProgress(true);
             }
             @Override public void onPlayerError(PlaybackException error) {
@@ -1455,6 +1840,7 @@ public class MainActivity extends Activity {
                 // escolhe sozinho: se há faixa de texto suportada e nenhuma
                 // selecionada, liga a primeira (legenda é o coração do app).
                 if (firstText != null && !anyTextSelected && player != null
+                        && prefs.getBoolean("subAlwaysOn", true)
                         && !player.getTrackSelectionParameters().disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
                     try {
                         player.setTrackSelectionParameters(player.getTrackSelectionParameters()
@@ -1539,9 +1925,14 @@ public class MainActivity extends Activity {
             lastSurfaceLog = sig;
             log("Player: tamanho container=" + sig);
         }
+        applyVideoZoom();
         if (subtitleView != null) subtitleView.bringToFront();
         if (caption != null) caption.bringToFront();
+        if (heroFooter != null && heroFooter.getVisibility() == View.VISIBLE)
+            heroFooter.bringToFront();
         if (overlayControls != null && !inPip) overlayControls.bringToFront();
+        if (status != null && status.getVisibility() == View.VISIBLE) status.bringToFront();
+        if (retryBtn != null && retryBtn.getVisibility() == View.VISIBLE) retryBtn.bringToFront();
     }
 
     /** v3.3: ao vivo caiu (ENDED/erro) — reconecta sozinho com espera
@@ -1627,7 +2018,7 @@ public class MainActivity extends Activity {
                     if (playerTitle != null) playerTitle.setText(next.name);
                     prefs.edit().putString("lastName", next.name)
                             .putString("lastUrl", next.url).apply();
-                    log("Player: trocando pra outra fonte do canal: " + next.name);
+                    log("Player: trocando pra outra fonte do canal: " + logName(next));
                 }
             }
             startPlayback();
@@ -1654,6 +2045,26 @@ public class MainActivity extends Activity {
             setControlsVisible(true);
             log("Player: parado pelo usuário");
         }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        appForeground = true;
+        // Voltou pro app: se o processo tinha morrido no meio, retoma do
+        // checkpoint; se o job segue rodando, só relê o estado (botões,
+        // status, cards pela assinatura) sem reconstruir a página.
+        try {
+            if (activeSyncJob == null) resumeInterruptedSyncIfAny("onResume");
+            syncUiState();
+        } catch (Exception e) {
+            log("Sincronização: onResume falhou: " + e);
+        }
+    }
+
+    @Override protected void onPause() {
+        appForeground = false;
+        if (activeSyncJob != null) syncUserMovedAway = true;
+        super.onPause();
     }
 
     @Override protected void onDestroy() {
@@ -1733,6 +2144,8 @@ public class MainActivity extends Activity {
         int vis = isInPip ? View.GONE : View.VISIBLE;
         if (headerBar != null) headerBar.setVisibility(vis);
         if (tabsBar != null) tabsBar.setVisibility(vis);
+        if (topDividerView != null) topDividerView.setVisibility(vis);
+        if (navDividerView != null) navDividerView.setVisibility(vis);
         if (resumeBtn != null && isInPip) resumeBtn.setVisibility(View.GONE);
         if (homeTitleView != null) homeTitleView.setVisibility(vis);
         if (homeSubView != null) homeSubView.setVisibility(vis);
@@ -1741,8 +2154,8 @@ public class MainActivity extends Activity {
         if (overlayControls != null)
             overlayControls.setVisibility(isInPip ? View.GONE : View.VISIBLE);
         if (caption != null && isInPip) caption.setVisibility(View.GONE);
-        root.setPadding(isInPip ? 0 : dp(14), isInPip ? 0 : dp(8),
-                isInPip ? 0 : dp(14), isInPip ? 0 : dp(4));
+        root.setPadding(isInPip ? 0 : dp(16), 0, isInPip ? 0 : dp(16), 0);
+        if (isInPip) resetVideoZoom();
         if (isInPip) {
             show(pagePlayer);
             handler.removeCallbacks(hideControlsTask);
@@ -1757,6 +2170,7 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (fullscreen) { toggleFullscreen(); return; }
+        if (adultMode) { exitReserved(false); return; }
         if (seriesKey != null && pageChannels.getVisibility() == View.VISIBLE) {
             seriesKey = null; seriesName = null; selType = 2; syncChips(); refresh(); return;
         }
@@ -1771,6 +2185,12 @@ public class MainActivity extends Activity {
     }
 
     void tick() {
+        String clock = new SimpleDateFormat("HH:mm", Locale.ROOT).format(new Date());
+        if (!clock.equals(clockShown)) {
+            clockShown = clock;
+            if (clockView != null) clockView.setText(clock);
+        }
+        if (!controlsVisible) updateHeroFooter();
         if (isCasting() && currentCh != null) { tickCast(); return; }
         if (player == null || currentCh == null) return;
         long pos = player.getCurrentPosition();
@@ -1851,6 +2271,8 @@ public class MainActivity extends Activity {
         int vis = fullscreen ? View.GONE : View.VISIBLE;
         if (headerBar != null) headerBar.setVisibility(vis);
         if (tabsBar != null) tabsBar.setVisibility(vis);
+        if (topDividerView != null) topDividerView.setVisibility(vis);
+        if (navDividerView != null) navDividerView.setVisibility(vis);
         if (resumeBtn != null && fullscreen) resumeBtn.setVisibility(View.GONE);
         if (homeTitleView != null) homeTitleView.setVisibility(vis);
         if (homeSubView != null) homeSubView.setVisibility(vis);
@@ -1884,10 +2306,10 @@ public class MainActivity extends Activity {
                     : R.drawable.ic_fullscreen);
             fsBtn.setContentDescription(fullscreen ? "Sair da tela cheia" : "Tela cheia");
         }
+        if (!fullscreen) resetVideoZoom();
         pokeControls();
         root.setBackgroundColor(fullscreen ? Color.BLACK : BG);
-        root.setPadding(fullscreen ? 0 : dp(10), fullscreen ? 0 : dp(6),
-                fullscreen ? 0 : dp(10), fullscreen ? 0 : dp(4));
+        root.setPadding(fullscreen ? 0 : dp(16), 0, fullscreen ? 0 : dp(16), 0);
         if (content != null) content.setPadding(0, 0, 0, 0);
         if (pagePlayer != null) pagePlayer.setPadding(0, 0, 0, 0);
         if (videoFrame != null) {
@@ -1896,8 +2318,8 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams flp =
                     (LinearLayout.LayoutParams) videoFrame.getLayoutParams();
             if (flp != null) {
-                flp.topMargin = fullscreen ? 0 : dp(6);
-                flp.width = -1; flp.height = fullscreen ? 0 : dp(220); flp.weight = fullscreen ? 1 : 0;
+                flp.topMargin = fullscreen ? 0 : dp(12);
+                flp.width = -1; flp.height = fullscreen ? 0 : dp(HOME_PLAYER_H_DP); flp.weight = fullscreen ? 1 : 0;
                 videoFrame.setLayoutParams(flp);
             }
             videoFrame.requestLayout();
@@ -1957,7 +2379,7 @@ public class MainActivity extends Activity {
         final List<Ch> vars = variantsOf(currentCh);
         if (vars.size() <= 1) {
             toast("Este canal só tem 1 fonte na lista");
-            log("Qualidade: " + currentCh.name + " só tem 1 fonte");
+            log("Qualidade: " + logName(currentCh) + " só tem 1 fonte");
             return;
         }
         String[] labels = new String[vars.size()];
@@ -2124,7 +2546,7 @@ public class MainActivity extends Activity {
             "⏱ Ajuste de sincronia (" + String.format(Locale.ROOT, "%+.1fs", subOffsetMs / 1000.0) + ")",
             extSubs.isEmpty() ? "Legenda externa: nenhuma" : "✕ Desligar legenda externa (" + extSubLabel + ")"
         };
-        new AlertDialog.Builder(this).setTitle("Legendas — " + currentCh.name)
+        AlertDialog subDlg = new AlertDialog.Builder(this).setTitle("Legendas — " + logName(currentCh))
                 .setItems(opts, (d, w) -> {
                     if (w == 0) pickSubtitle();
                     else if (w == 1) openSubtitlesFlow();
@@ -2141,7 +2563,9 @@ public class MainActivity extends Activity {
                         log("Legenda externa desligada");
                         toast("Legenda externa desligada");
                     }
-                }).show();
+                }).create();
+        trackDialog(subDlg);
+        subDlg.show();
     }
 
     void subtitleAppearance() {
@@ -2441,7 +2865,8 @@ public class MainActivity extends Activity {
 
         LinearLayout headRow = new LinearLayout(this);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
-        channelsHeader = tv("", 22, TEXT);
+        channelsHeader = tv("", 26, TEXT);
+        channelsHeader.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
         channelsHeader.setSingleLine(true);
         channelsHeader.setEllipsize(TextUtils.TruncateAt.END);
         channelsHeader.setTypeface(null, Typeface.BOLD);
@@ -2453,14 +2878,36 @@ public class MainActivity extends Activity {
         overflowBtn.setOnClickListener(v -> channelsOverflowMenu());
         headRow.addView(overflowBtn, lp(dp(48), dp(44)));
         pageChannels.addView(headRow);
-        channelsSub = tv("", 13, MUTED);
+        channelsSub = tv("", 14, TEXT2);
         channelsSub.setSingleLine(true);
         channelsSub.setEllipsize(TextUtils.TruncateAt.END);
         channelsSub.setPadding(0, 0, 0, dp(2));
         pageChannels.addView(channelsSub);
 
+        buildGuidePreview();
+        pageChannels.addView(guidePreviewBox, lpM(-1, -2, 10));
+        // entrada discreta da área reservada (só em Minha Lista / dentro dela)
+        reservedRow = new LinearLayout(this);
+        reservedRow.setGravity(Gravity.CENTER_VERTICAL);
+        reservedBtn = btn("Área reservada", false);
+        reservedBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
+        reservedBtn.setTextColor(TEXT3);
+        reservedBtn.setOnClickListener(v -> openReserved());
+        reservedBackBtn = btn("← Voltar", false);
+        reservedBackBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
+        reservedBackBtn.setOnClickListener(v -> exitReserved(false));
+        reservedLockBtn = btn("Bloquear", false);
+        reservedLockBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
+        reservedLockBtn.setOnClickListener(v -> exitReserved(true));
+        reservedRow.addView(reservedBtn, lpW(-2, dp(40), 0));
+        reservedRow.addView(reservedBackBtn, lpW(-2, dp(40), 0));
+        LinearLayout.LayoutParams rlLp = lpW(-2, dp(40), 0); rlLp.leftMargin = dp(8);
+        reservedRow.addView(reservedLockBtn, rlLp);
+        reservedRow.setVisibility(View.GONE);
+        pageChannels.addView(reservedRow, lpM(-1, -2, 6));
+
         LinearLayout searchRow = new LinearLayout(this);
-        search = et("Buscar na biblioteca…");
+        search = et("Buscar…");
         search.setSingleLine(true);
         search.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 15);
         LinearLayout.LayoutParams sp = lpW(0, dp(48), 1);
@@ -2509,8 +2956,10 @@ public class MainActivity extends Activity {
         pageChannels.addView(typeScroll, lpM(-1, dp(44), 6));
         // v3.21: ao vivo pode virar grade de guia (horários) ou lista
         guideToggleRow = new LinearLayout(this);
-        guideListBtn = btn("Lista", true);
+        guideListBtn = btn("Lista", false);
         guideGridBtn = btn("Grade do guia", false);
+        guideListBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
+        guideGridBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
         guideListBtn.setOnClickListener(v -> {
             guideGridMode = false; syncGuideToggle(); refresh();
         });
@@ -2612,8 +3061,10 @@ public class MainActivity extends Activity {
         // biblioteca geral em diretório de 1 coluna. Colunas em refresh().
         list = new GridView(this);
         list.setNumColumns(1);
-        list.setHorizontalSpacing(dp(10));
-        list.setVerticalSpacing(dp(10));
+        list.setHorizontalSpacing(dp(12));
+        list.setVerticalSpacing(dp(12));
+        list.setClipToPadding(false);
+        list.setPadding(0, dp(4), 0, dp(16));
         list.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         list.setFastScrollEnabled(true);
         list.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
@@ -2626,6 +3077,9 @@ public class MainActivity extends Activity {
                 else selectedUrls.add(c.url);
                 updateSelBar();
                 if (channelAdapter != null) channelAdapter.notifyDataSetChanged();
+            } else if (navDest == 1 && !adultMode && c.type == TYPE_LIVE
+                    && seriesKey == null) {
+                selectGuideChannel(c, pos);
             } else if (c.type == TYPE_SERIES && seriesKey == null && selType != 1) {
                 showDetail(c);
             } else if (c.type == TYPE_MOVIE && seriesKey == null) {
@@ -2643,8 +3097,8 @@ public class MainActivity extends Activity {
                 return true;
             }
             toggleFav(c);
-            toast(c.fav ? "Favoritado: " + displayName(c) : "Removido dos favoritos");
-            log("Favorito " + (c.fav ? "adicionado" : "removido") + ": " + c.name);
+            toast(c.fav ? "Na Minha Lista" : "Removido da Minha Lista");
+            log("Favorito " + (c.fav ? "adicionado" : "removido") + ": " + logName(c));
             refresh();
             return true;
         });
@@ -2707,7 +3161,8 @@ public class MainActivity extends Activity {
         names.add("Todos");
         try (Cursor cur = db.rawQuery(
                 "SELECT COALESCE(grp,'Sem grupo') g, COUNT(*) n FROM channels "
-                + "GROUP BY grp ORDER BY n DESC LIMIT 60", null)) {
+                + "WHERE COALESCE(is_adult,0)=" + (adultMode ? "1" : "0")
+                + " GROUP BY grp ORDER BY n DESC LIMIT 60", null)) {
             while (cur.moveToNext()) {
                 String g = cur.getString(0);
                 names.add(g);
@@ -2750,9 +3205,9 @@ public class MainActivity extends Activity {
 
     void chipStyle(Button b, boolean sel) {
         if (b == null) return;
-        b.setBackground(rounded(sel ? ACCENT : SURFACE2, 6));
-        b.setTextColor(sel ? ON_ACCENT : TEXT);
-        b.setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
+        b.setBackground(pillBg(sel ? Color.WHITE : CARD, sel ? 0 : BORDER));
+        b.setTextColor(sel ? Color.BLACK : TEXT2);
+        b.setTypeface(null, Typeface.BOLD);
     }
 
 
@@ -2761,6 +3216,9 @@ public class MainActivity extends Activity {
         db = openOrCreateDatabase("lumetv.db", MODE_PRIVATE, null);
         try { db.execSQL("PRAGMA journal_mode=WAL"); } catch (Exception ignored) {}
         try { db.execSQL("PRAGMA synchronous=NORMAL"); } catch (Exception ignored) {}
+        try { db.execSQL("PRAGMA cache_size=-32768"); } catch (Exception ignored) {}
+        try { db.execSQL("PRAGMA temp_store=MEMORY"); } catch (Exception ignored) {}
+        try { db.execSQL("PRAGMA mmap_size=268435456"); } catch (Exception ignored) {}
         db.execSQL("CREATE TABLE IF NOT EXISTS channels("
                 + "url TEXT PRIMARY KEY, name TEXT, grp TEXT, lang TEXT, country TEXT,"
                 + "logo TEXT, search_key TEXT, is_br INTEGER)");
@@ -2784,11 +3242,15 @@ public class MainActivity extends Activity {
         // v3.18 EPG (XMLTV): tvg-id do canal + programas por chave
         // normalizada (tvg-id ou nome). Só o que o usuário configurar.
         addColumnIfMissing("channels", "tvg_id", "TEXT DEFAULT ''");
+        // v3.22 área reservada: calculado na importação; backfill abaixo
+        addColumnIfMissing("channels", "is_adult", "INTEGER DEFAULT 0");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_ch_adult ON channels(is_adult, type, base_key)");
         db.execSQL("CREATE TABLE IF NOT EXISTS epg(key TEXT, title TEXT, start_ms INTEGER, stop_ms INTEGER)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_epg_key_start ON epg(key, start_ms)");
         try { db.execSQL("PRAGMA optimize"); } catch (Exception ignored) {}
         totalChannels = dbCount("SELECT COUNT(*) FROM channels", null);
         backfillTypesAsync();
+        backfillAdultAsync();
     }
 
     void addColumnIfMissing(String table, String col, String decl) {
@@ -2807,6 +3269,12 @@ public class MainActivity extends Activity {
      *  Lote maior, só grava linha que mudou, flag final com commit(). */
     void backfillTypesAsync() {
         if (backfillRunning) return;
+        SyncJob persisted = activeSyncJob == null ? loadPersistedSyncJob() : null;
+        if (activeSyncJob != null
+                || (persisted != null && "running".equals(persisted.state))) {
+            log("Classificação: esperando a sincronização de listas terminar");
+            return;
+        }
         boolean full = !prefs.getBoolean("baseKeyV31", false);
         long checkpoint = full ? prefs.getLong("baseKeyV31Rowid", 0) : 0;
         long pending = full
@@ -2834,9 +3302,9 @@ public class MainActivity extends Activity {
                 // derrubando o ao vivo. Com cursor, cada linha é visitada
                 // no máximo uma vez e o laço termina.
                 while (done <= total) {
-                    // Não compete com o vídeo: enquanto toca, espera.
-                    while (player != null && player.isPlaying()
-                            && currentCh != null) {
+                    // Não compete com o vídeo nem com a sincronização.
+                    while ((player != null && player.isPlaying()
+                            && currentCh != null) || activeSyncJob != null) {
                         try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
                     }
                     List<Ch> batch = new ArrayList<>();
@@ -2898,6 +3366,63 @@ public class MainActivity extends Activity {
         t.start();
     }
 
+    /** v3.22: marca is_adult na biblioteca que já existia. Uma vez só,
+     *  em segundo plano, pausando com vídeo/sincronização (mesma regra
+     *  do backfill de tipos). Log só com contagem, nunca nomes. */
+    void backfillAdultAsync() {
+        if (prefs.getBoolean("adultV322", false)) return;
+        Thread t = new Thread(() -> {
+            long lastRowid = prefs.getLong("adultV322Rowid", 0), marked = 0, seen = 0;
+            try {
+                SQLiteStatement upd = db.compileStatement(
+                        "UPDATE channels SET is_adult=1 WHERE url=?");
+                while (true) {
+                    while (activeSyncJob != null) {
+                        try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+                    }
+                    List<Object[]> batch = new ArrayList<>();
+                    try (Cursor cur = db.rawQuery(
+                            "SELECT rowid,name,grp,url FROM channels WHERE rowid>? "
+                            + "ORDER BY rowid LIMIT 5000",
+                            new String[]{String.valueOf(lastRowid)})) {
+                        while (cur.moveToNext()) {
+                            lastRowid = cur.getLong(0);
+                            batch.add(new Object[]{cur.getString(1),
+                                    cur.getString(2), cur.getString(3)});
+                        }
+                    }
+                    if (batch.isEmpty()) break;
+                    db.beginTransaction();
+                    try {
+                        for (Object[] r : batch) {
+                            seen++;
+                            if (isAdultContent((String) r[0], (String) r[1])) {
+                                upd.clearBindings();
+                                upd.bindString(1, (String) r[2]);
+                                upd.executeUpdateDelete();
+                                marked++;
+                            }
+                        }
+                        db.setTransactionSuccessful();
+                    } finally { db.endTransaction(); }
+                    prefs.edit().putLong("adultV322Rowid", lastRowid).commit();
+                    try { Thread.sleep(30); } catch (InterruptedException e) { return; }
+                }
+                upd.close();
+                prefs.edit().putBoolean("adultV322", true)
+                        .remove("adultV322Rowid").commit();
+                log("Área reservada: biblioteca conferida (" + seen
+                        + " itens, " + marked + " separados)");
+                runOnUiThread(() -> { invalidateCounts(); refresh(); refreshHomeRows(true); });
+            } catch (Exception e) {
+                log("Área reservada: conferência interrompida (" + e
+                        + "); retoma do checkpoint na próxima abertura");
+            }
+        });
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
     long dbCount(String sql, String[] args) {
         try (Cursor c = db.rawQuery(sql, args)) {
             return c.moveToFirst() ? c.getLong(0) : 0;
@@ -2916,7 +3441,10 @@ public class MainActivity extends Activity {
     Where whereFor(String grp, boolean br, boolean fav, boolean signal, String q,
                    int type, String sKey) {
         Where w = new Where();
-        StringBuilder sb = new StringBuilder("1=1");
+        // v3.22: fora da área reservada, adulto não existe pra UI;
+        // dentro dela, só adulto. Vale pra lista/busca/contagem/exportar.
+        StringBuilder sb = new StringBuilder(adultMode
+                ? "COALESCE(c.is_adult,0)=1" : "COALESCE(c.is_adult,0)=0");
         if (type == 3) sb.append(" AND c.type IN (1,2)");
         else if (type >= 0) sb.append(" AND c.type=").append(type);
         if (sKey != null) { sb.append(" AND c.base_key=?"); w.args.add(sKey); }
@@ -2952,7 +3480,8 @@ public class MainActivity extends Activity {
                 + "EXISTS(SELECT 1 FROM favorites f WHERE f.url=c.url),"
                 + "c.type,c.base_key,c.season,c.episode,"
                 + (grouped ? "COUNT(*)" : "1") + ","
-                + "COALESCE(p.pos,0),COALESCE(p.dur,0),MAX(COALESCE(c.tvg_id,'')) "
+                + "COALESCE(p.pos,0),COALESCE(p.dur,0),MAX(COALESCE(c.tvg_id,'')),"
+                + "MAX(COALESCE(c.is_adult,0)) "
                 + "FROM channels c LEFT JOIN health h ON h.url=c.url "
                 + "LEFT JOIN progress p ON p.url=c.url WHERE " + w.sql
                 + (grouped ? " GROUP BY " + GROUP_KEY : "")
@@ -2975,11 +3504,19 @@ public class MainActivity extends Activity {
                 c.variants = cur.getInt(13);
                 c.progPos = cur.getLong(14); c.progDur = cur.getLong(15);
                 c.tvgId = cur.getString(16) == null ? "" : cur.getString(16);
+                c.adult = cur.getInt(17) != 0;
                 if (c.type == TYPE_SERIES && seriesKey == null)
                     c.name = seriesTitle(c.name);
                 out.add(c);
             }
         } catch (Exception e) { log("Banco: erro ao listar canais: " + e); }
+        // enquanto o backfill da área reservada não termina, a detecção
+        // em tempo real segura o vazamento (contagem pode passar um pouco)
+        if (!prefs.getBoolean("adultV322", false)) {
+            out.removeIf(c -> adultMode
+                    ? !(c.adult || isAdultContent(c.name, c.group))
+                    : (c.adult || isAdultContent(c.name, c.group)));
+        }
         attachEpg(out);
         return out;
     }
@@ -3002,9 +3539,9 @@ public class MainActivity extends Activity {
         List<Ch> out = new ArrayList<>();
         if (c.baseKey == null || c.baseKey.isEmpty()) { out.add(c); return out; }
         try (Cursor cur = db.rawQuery(
-                "SELECT c.name,c.grp,c.url,c.lang,c.country,c.logo,COALESCE(h.health,0),COALESCE(c.tvg_id,'') "
+                "SELECT c.name,c.grp,c.url,c.lang,c.country,c.logo,COALESCE(h.health,0),COALESCE(c.tvg_id,''),COALESCE(c.is_adult,0) "
                 + "FROM channels c LEFT JOIN health h ON h.url=c.url "
-                + "WHERE c.type=? AND c.base_key=? "
+                + "WHERE c.type=? AND c.base_key=? AND COALESCE(c.is_adult,0)=" + (c.adult ? "1" : "0") + " "
                 // v3.4: HLS (.m3u8) antes de .ts progressivo — segmentado
                 // aguenta soluço de rede sem declarar fim da transmissão.
                 + "ORDER BY (COALESCE(h.health,0)=1) DESC, (COALESCE(h.health,0)=2) ASC, "
@@ -3017,6 +3554,7 @@ public class MainActivity extends Activity {
                 v.logo = cur.getString(5) == null ? "" : cur.getString(5);
                 v.health = cur.getInt(6);
                 v.tvgId = cur.getString(7) == null ? "" : cur.getString(7);
+                v.adult = cur.getInt(8) != 0;
                 v.type = c.type; v.baseKey = c.baseKey;
                 out.add(v);
             }
@@ -3065,17 +3603,29 @@ public class MainActivity extends Activity {
     class ImportSession implements ChannelSink {
         final boolean replace;
         final NameFilter nameFilter;
+        final SyncJob job;
         boolean replaceStarted = false, inTx = false, filterLogged = false;
         long novos = 0, existentes = 0, parsed = 0, read = 0, filteredOut = 0;
         int batch = 0;
         SQLiteStatement ins, upd;
-        ImportSession(boolean replace) { this(replace, null); }
-        ImportSession(boolean replace, NameFilter nameFilter) {
+        ImportSession(boolean replace) { this(replace, null, null); }
+        ImportSession(boolean replace, NameFilter nameFilter) { this(replace, nameFilter, null); }
+        ImportSession(boolean replace, NameFilter nameFilter, SyncJob job) {
             this.replace = replace;
             this.nameFilter = nameFilter;
+            this.job = job;
+            if (job != null) {
+                // Retomada: contadores continuam do checkpoint commitado;
+                // o parse pula esses canais (skip) sem reescrever nada.
+                read = job.checkpointRead;
+                parsed = job.checkpointParsed;
+                novos = job.checkpointNovos;
+                existentes = job.checkpointExistentes;
+                filteredOut = job.checkpointFiltered;
+            }
             ins = db.compileStatement("INSERT OR IGNORE INTO channels"
-                    + "(url,name,grp,lang,country,logo,search_key,is_br,type,base_key,season,episode,tvg_id)"
-                    + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                    + "(url,name,grp,lang,country,logo,search_key,is_br,type,base_key,season,episode,tvg_id,is_adult)"
+                    + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
             upd = db.compileStatement("UPDATE channels SET "
                     + "name=CASE WHEN ?<>'' AND ? NOT LIKE 'Canal %' THEN ? ELSE name END,"
                     + "grp=CASE WHEN ?<>'' AND ?<>'Sem grupo' THEN ? ELSE grp END,"
@@ -3084,14 +3634,19 @@ public class MainActivity extends Activity {
                     + "logo=CASE WHEN ?<>'' THEN ? ELSE logo END,"
                     + "search_key=CASE WHEN length(?)>length(search_key) THEN ? ELSE search_key END, "
                     + "is_br=MAX(is_br,?), type=?, base_key=?, season=?, episode=?,"
-                    + "tvg_id=CASE WHEN ?<>'' THEN ? ELSE tvg_id END WHERE url=? AND ("
-                    + "name<>? OR grp<>? OR logo<>? OR type<>? OR base_key<>? OR tvg_id<>?)");
+                    + "tvg_id=CASE WHEN ?<>'' THEN ? ELSE tvg_id END, is_adult=? WHERE url=? AND ("
+                    + "name<>? OR grp<>? OR logo<>? OR type<>? OR base_key<>? OR tvg_id<>? OR COALESCE(is_adult,0)<>?)");
         }
         void ensureTx() {
             if (!inTx) { db.beginTransaction(); inTx = true; }
         }
         void commitBatch() {
-            if (inTx) { db.setTransactionSuccessful(); db.endTransaction(); inTx = false; batch = 0; }
+            if (!inTx) return;
+            db.setTransactionSuccessful(); db.endTransaction(); inTx = false; batch = 0;
+            // Checkpoint SÓ depois do commit: se o processo morrer, o
+            // lote não commitado volta atrás no SQLite e o checkpoint
+            // continua apontando pro último lote que realmente entrou.
+            if (job != null) onSyncCheckpoint(job, this);
         }
         public int onChannel(Ch c) throws IOException {
             if (importCancelled) throw new ImportCancelled();
@@ -3108,20 +3663,29 @@ public class MainActivity extends Activity {
             }
             c.refreshKey();
             classifyInto(c);
+            c.adult = isAdultContent(c.name, c.group);
+            String url = c.url.trim();
+            String nm = c.name == null ? "Canal" : c.name;
+            String grp = c.group == null ? "Sem grupo" : c.group;
+            String la = c.lang == null ? "" : c.lang;
+            String co = c.country == null ? "" : c.country;
+            String lo = c.logo == null ? "" : c.logo;
+            long br = c.isBrazilPortuguese() ? 1 : 0; // uma vez (cacheado no Ch)
             ins.clearBindings();
-            ins.bindString(1, c.url.trim());
-            ins.bindString(2, c.name == null ? "Canal" : c.name);
-            ins.bindString(3, c.group == null ? "Sem grupo" : c.group);
-            ins.bindString(4, c.lang == null ? "" : c.lang);
-            ins.bindString(5, c.country == null ? "" : c.country);
-            ins.bindString(6, c.logo == null ? "" : c.logo);
+            ins.bindString(1, url);
+            ins.bindString(2, nm);
+            ins.bindString(3, grp);
+            ins.bindString(4, la);
+            ins.bindString(5, co);
+            ins.bindString(6, lo);
             ins.bindString(7, c.searchKey);
-            ins.bindLong(8, c.isBrazilPortuguese() ? 1 : 0);
+            ins.bindLong(8, br);
             ins.bindLong(9, c.type);
             ins.bindString(10, c.baseKey);
             ins.bindLong(11, c.season);
             ins.bindLong(12, c.episode);
             ins.bindString(13, c.tvgId == null ? "" : c.tvgId);
+            ins.bindLong(14, c.adult ? 1 : 0);
             long row = ins.executeInsert();
             parsed++;
             boolean isNew = row != -1;
@@ -3129,12 +3693,14 @@ public class MainActivity extends Activity {
             else {
                 existentes++;
                 String n = c.name == null ? "" : c.name, g = c.group == null ? "" : c.group;
-                String la = c.lang == null ? "" : c.lang, co = c.country == null ? "" : c.country;
-                String lo = c.logo == null ? "" : c.logo;
                 upd.clearBindings();
-                String[] vals = {n, n, n, g, g, g, la, la, co, co, lo, lo, c.searchKey, c.searchKey};
-                for (int i = 0; i < vals.length; i++) upd.bindString(i + 1, vals[i]);
-                upd.bindLong(15, c.isBrazilPortuguese() ? 1 : 0);
+                upd.bindString(1, n); upd.bindString(2, n); upd.bindString(3, n);
+                upd.bindString(4, g); upd.bindString(5, g); upd.bindString(6, g);
+                upd.bindString(7, la); upd.bindString(8, la);
+                upd.bindString(9, co); upd.bindString(10, co);
+                upd.bindString(11, lo); upd.bindString(12, lo);
+                upd.bindString(13, c.searchKey); upd.bindString(14, c.searchKey);
+                upd.bindLong(15, br);
                 upd.bindLong(16, c.type);
                 upd.bindString(17, c.baseKey);
                 upd.bindLong(18, c.season);
@@ -3142,19 +3708,26 @@ public class MainActivity extends Activity {
                 String tid = c.tvgId == null ? "" : c.tvgId;
                 upd.bindString(20, tid);
                 upd.bindString(21, tid);
-                upd.bindString(22, c.url.trim());
+                upd.bindLong(22, c.adult ? 1 : 0);
+                upd.bindString(23, url);
                 // v3.21: WHERE só casa se algo mudou — reimportar a mesma
                 // lista não reescreve 290 mil linhas no WAL à toa
-                upd.bindString(23, n); upd.bindString(24, g);
-                upd.bindString(25, lo); upd.bindLong(26, c.type);
-                upd.bindString(27, c.baseKey); upd.bindString(28, tid);
+                upd.bindString(24, n); upd.bindString(25, g);
+                upd.bindString(26, lo); upd.bindLong(27, c.type);
+                upd.bindString(28, c.baseKey); upd.bindString(29, tid);
+                upd.bindLong(30, c.adult ? 1 : 0);
                 upd.executeUpdateDelete();
             }
+            // Lote de 5000 = granularidade do checkpoint: maior acelera
+            // pouco (WAL+NORMAL já é barato) e faz a retomada reler mais.
             if (++batch >= 5000) commitBatch();
             return isNew ? 1 : 0;
         }
         void logFilterSummary(String source) {
             if (nameFilter == null || filterLogged) return;
+            if (job != null && job.resumedCount > 0)
+                log("Filtro de nomes: retomada — matches contados só depois do "
+                        + "checkpoint; nomes casados antes podem aparecer como sem match");
             filterLogged = true;
             log("Filtro de nomes (" + nameFilter.label + ", " + source + "): "
                     + parsed + " importados de " + read + " lidos, "
@@ -3188,15 +3761,48 @@ public class MainActivity extends Activity {
 
     NameFilter currentNameFilter() {
         if (!nameFilterOn) return null;
-        if (useCustomNames) {
-            String text = customNamesIn != null ? customNamesIn.getText().toString()
-                    : prefs.getString("customNames", "");
-            List<String> names = parseNameList(text);
+        return nameFilterFor(useCustomNames, customNamesIn != null
+                ? customNamesIn.getText().toString()
+                : prefs.getString("customNames", ""));
+    }
+    NameFilter nameFilterFor(boolean custom, String customText) {
+        if (custom) {
+            List<String> names = parseNameList(customText);
             if (names.isEmpty()) return null;
             return new NameFilter(names, "minha lista (" + names.size() + " nomes)");
         }
         List<String> grade = loadGradeNames();
         return new NameFilter(grade, "Grade Brasil (" + grade.size() + " canais)");
+    }
+    NameFilter nameFilterForJob(SyncJob job) {
+        if (job == null || !job.filterOn) return null;
+        if (!job.filterCustom) return nameFilterFor(false, "");
+        String text = job.customNames;
+        if (text.isEmpty() && !job.customNamesTransient.isEmpty()) {
+            text = job.customNamesTransient;
+            try {
+                File tmp = new File(job.namesPayload + ".tmp");
+                try (OutputStream out = new BufferedOutputStream(
+                        new FileOutputStream(tmp), 65536)) {
+                    out.write(text.getBytes("UTF-8"));
+                }
+                if (tmp.renameTo(new File(job.namesPayload))) {
+                    job.customNamesTransient = "";
+                    persistSyncJob(job);
+                }
+            } catch (Exception e) {
+                log("Filtro de nomes: não guardei a lista de nomes pra retomada (" + e + ")");
+            }
+        } else if (text.isEmpty() && !job.namesPayload.isEmpty()) {
+            try {
+                text = readAll(new FileInputStream(job.namesPayload), Integer.MAX_VALUE);
+            } catch (Exception e) {
+                log("Filtro de nomes: lista de nomes da retomada sumiu (" + e
+                        + "); importação segue SEM filtro nesta retomada");
+                return null;
+            }
+        }
+        return nameFilterFor(true, text);
     }
 
     boolean ensureNameFilterReady() {
@@ -3211,34 +3817,33 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    ImportSession newImportSession() {
-        importCancelled = false;
-        NameFilter filter = currentNameFilter();
+    /** Sessão a partir da foto do job. NÃO mexe em importCancelled nem
+     *  em replaceMode: quem reseta cancelamento é só a aquisição da
+     *  trava (tryAcquireSync), uma vez por job. */
+    ImportSession makeImportSession(SyncJob job) {
+        NameFilter filter = job == null ? currentNameFilter() : nameFilterForJob(job);
         if (filter != null)
             log("Filtro de nomes LIGADO (" + filter.label + "): só entram canais que casarem; "
                     + "todas as variantes HD/SD/servidores ficam");
-        ImportSession s = new ImportSession(replaceMode, filter);
-        if (replaceMode) {
-            replaceMode = false;
-            if (replaceBtn != null) {
-                replaceBtn.setText("Modo: somar à lista atual (toca pra substituir)");
-                replaceBtn.setBackground(rounded(SURFACE2, 6));
-            }
-        }
-        return s;
+        boolean replace = job == null ? replaceMode
+                : (job.replace && !job.replaceDone);
+        return new ImportSession(replace, filter, job);
     }
 
 
     void logFilterCounts(String when) {
-        long total = dbCount("SELECT COUNT(*) FROM channels", null);
-        long br = dbCount("SELECT COUNT(*) FROM channels WHERE is_br=1", null);
-        long ok = dbCount("SELECT COUNT(*) FROM health h JOIN channels c ON c.url=h.url WHERE h.health=1", null);
-        long bad = dbCount("SELECT COUNT(*) FROM health h JOIN channels c ON c.url=h.url WHERE h.health=2", null);
-        long fav = dbCount("SELECT COUNT(*) FROM favorites f JOIN channels c ON c.url=f.url", null);
-        totalChannels = total;
-        long live = dbCount("SELECT COUNT(*) FROM channels WHERE type=0", null);
-        long movies = dbCount("SELECT COUNT(*) FROM channels WHERE type=1", null);
-        long series = dbCount("SELECT COUNT(*) FROM channels WHERE type=2", null);
+        // contagens do log sem a área reservada (nem nome, nem número dela)
+        long total = dbCount("SELECT COUNT(*) FROM channels WHERE COALESCE(is_adult,0)=0", null);
+        long br = dbCount("SELECT COUNT(*) FROM channels WHERE is_br=1 AND COALESCE(is_adult,0)=0", null);
+        long ok = dbCount("SELECT COUNT(*) FROM health h JOIN channels c ON c.url=h.url "
+                + "WHERE h.health=1 AND COALESCE(c.is_adult,0)=0", null);
+        long bad = dbCount("SELECT COUNT(*) FROM health h JOIN channels c ON c.url=h.url "
+                + "WHERE h.health=2 AND COALESCE(c.is_adult,0)=0", null);
+        long fav = dbCount("SELECT COUNT(*) FROM favorites f JOIN channels c ON c.url=f.url "
+                + "WHERE COALESCE(c.is_adult,0)=0", null);
+        long live = dbCount("SELECT COUNT(*) FROM channels WHERE type=0 AND COALESCE(is_adult,0)=0", null);
+        long movies = dbCount("SELECT COUNT(*) FROM channels WHERE type=1 AND COALESCE(is_adult,0)=0", null);
+        long series = dbCount("SELECT COUNT(*) FROM channels WHERE type=2 AND COALESCE(is_adult,0)=0", null);
         log("Filtro (" + when + "): total=" + total + " aoVivo=" + live
                 + " filmes=" + movies + " series=" + series
                 + " Brasil/Português=" + br
@@ -3296,7 +3901,8 @@ public class MainActivity extends Activity {
 
     long noSignalCount(boolean favorites) {
         return dbCount("SELECT COUNT(*) FROM channels c JOIN health h ON h.url=c.url "
-                + "WHERE h.health=2 AND " + (favorites ? "EXISTS" : "NOT EXISTS")
+                + "WHERE h.health=2 AND COALESCE(c.is_adult,0)=" + (adultMode ? "1" : "0")
+                + " AND " + (favorites ? "EXISTS" : "NOT EXISTS")
                 + "(SELECT 1 FROM favorites f WHERE f.url=c.url)", null);
     }
 
@@ -3321,7 +3927,8 @@ public class MainActivity extends Activity {
         long keptFav = noSignalCount(true);
         int removed = db.delete("channels",
                 "EXISTS(SELECT 1 FROM health h WHERE h.url=channels.url AND h.health=2) "
-                + "AND NOT EXISTS(SELECT 1 FROM favorites f WHERE f.url=channels.url)", null);
+                + "AND COALESCE(is_adult,0)=" + (adultMode ? "1" : "0")
+                + " AND NOT EXISTS(SELECT 1 FROM favorites f WHERE f.url=channels.url)", null);
         if (removed == 0) {
             if (!auto) toast("Nenhum canal sem sinal pra excluir");
             return;
@@ -3416,6 +4023,7 @@ public class MainActivity extends Activity {
     }
 
     void confirmDeleteAll() {
+        if (syncBusyGuard(true)) return;
         long total = dbCount("SELECT COUNT(*) FROM channels", null);
         if (total == 0) { toast("Nenhum canal pra apagar"); return; }
         long favCount = dbCount("SELECT COUNT(*) FROM favorites f JOIN channels c ON c.url=f.url", null);
@@ -3451,11 +4059,13 @@ public class MainActivity extends Activity {
     }
 
     void pickExport() {
-        long total = dbCount("SELECT COUNT(*) FROM channels", null);
+        long total = dbCount("SELECT COUNT(*) FROM channels c WHERE "
+                + whereFor("Todos", false, false, false, "").sql, null);
         if (total == 0) { toast("Nenhum canal pra exportar"); return; }
-        long favN = dbCount("SELECT COUNT(*) FROM channels c WHERE EXISTS"
-                + "(SELECT 1 FROM favorites f WHERE f.url=c.url)", null);
-        long brN = dbCount("SELECT COUNT(*) FROM channels WHERE is_br=1", null);
+        long favN = dbCount("SELECT COUNT(*) FROM channels c WHERE "
+                + whereFor("Todos", false, true, false, "").sql, null);
+        long brN = dbCount("SELECT COUNT(*) FROM channels c WHERE "
+                + whereFor("Todos", true, false, false, "").sql, null);
         String[] opts = {
             "Todos os canais (" + total + ")",
             "Só os da tela/filtro atual (" + shownTotal + ")",
@@ -3477,7 +4087,8 @@ public class MainActivity extends Activity {
 
     long countHealth(int h) {
         return dbCount("SELECT COUNT(*) FROM channels c JOIN health hh ON hh.url=c.url "
-                + "WHERE hh.health=" + h, null);
+                + "WHERE hh.health=" + h + " AND COALESCE(c.is_adult,0)="
+                + (adultMode ? "1" : "0"), null);
     }
 
     void exportM3u(Where where, String label) {
@@ -3559,117 +4170,122 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------- Inserir lista ----------
+    // ---------- Ajustes (v3.22: grupos + cartão único por grupo) ----------
+    View settingsDivider() {
+        View d = new View(this);
+        d.setBackgroundColor(BORDER);
+        LinearLayout.LayoutParams p = lp(-1, dp(1));
+        p.topMargin = dp(14); p.bottomMargin = dp(14);
+        d.setLayoutParams(p);
+        return d;
+    }
+    TextView settingsRowTitle(String t) {
+        TextView v = tv(t, 16, TEXT);
+        v.setTypeface(null, Typeface.BOLD);
+        v.setPadding(0, 0, 0, dp(2));
+        return v;
+    }
+
     void buildInsert() {
         pageInsert = new LinearLayout(this);
         pageInsert.setOrientation(LinearLayout.VERTICAL);
-        pageInsert.setPadding(0, 0, 0, dp(24));
+        pageInsert.setPadding(0, dp(10), 0, dp(24));
         insertScroll = new ScrollView(this);
+        insertScroll.setVerticalScrollBarEnabled(false);
         insertScroll.addView(pageInsert);
         content.addView(insertScroll, lpW(-1, 0, 1));
 
-        TextView h = tv("Configurações", 26, TEXT);
-        h.setTypeface(null, Typeface.BOLD);
+        TextView h = tv("Ajustes", 26, TEXT);
+        h.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
+        h.setPadding(0, dp(6), 0, 0);
         pageInsert.addView(h);
-        pageInsert.addView(tv("Playlist, importação, atualizações e logs — tudo aqui. "
-                + "Tua lista fica salva só neste celular.", 15, MUTED));
-        TextView playlistH = tv("Playlist", 19, TEXT);
-        playlistH.setTypeface(null, Typeface.BOLD);
-        pageInsert.addView(playlistH, lpM(-1, -2, 14));
-        pageInsert.addView(tv("Cola o link da lista M3U que teu provedor te deu.", 15, MUTED));
+        TextView sub = tv("Provedores, listas, legenda e backup. "
+                + "Tua lista fica salva só neste celular.", 14, TEXT2);
+        sub.setPadding(0, dp(2), 0, 0);
+        pageInsert.addView(sub);
 
+        // ---- Provedores ----
+        pageInsert.addView(groupLabel("Provedores"));
+        LinearLayout provCard = settingsCard();
+        savedListsStatus = tv("", 14, TEXT2);
+        savedListsStatus.setPadding(0, 0, 0, 0);
+        provCard.addView(savedListsStatus);
+        providersBox = new LinearLayout(this);
+        providersBox.setOrientation(LinearLayout.VERTICAL);
+        provCard.addView(providersBox, lpM(-1, -2, 4));
+        refreshListsBtn = btn("↻ Atualizar listas salvas", false);
+        refreshListsBtn.setOnClickListener(v -> refreshSavedLists(true));
+        provCard.addView(refreshListsBtn, lpM(-1, dp(48), 10));
+        pageInsert.addView(provCard);
+        updateSavedListsUi();
+
+        // ---- Listas e guia ----
+        pageInsert.addView(groupLabel("Listas e guia"));
+        LinearLayout listCard = settingsCard();
+        listCard.addView(settingsRowTitle("Adicionar por link"));
+        listCard.addView(tv("Cola o link da lista M3U que teu provedor te deu.", 14, TEXT2));
         urlIn = et("https://…/lista.m3u  (ou link Xtream get.php)");
         urlIn.setSingleLine(false);
         urlIn.setMinLines(2);
         urlIn.setInputType(InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        pageInsert.addView(urlIn, lpM(-1, -2, 10));
-
+        listCard.addView(urlIn, lpM(-1, -2, 10));
         fetchBtn = btn("⬇ Carregar lista do link", true);
         fetchBtn.setOnClickListener(v -> importFromUrl(urlIn.getText().toString().trim()));
-        pageInsert.addView(fetchBtn, lpM(-1, -2, 10));
-        // v3.16: listas importadas por URL ficam guardadas e podem ser
-        // atualizadas (botão + checagem automática 1x/dia ao abrir).
-        refreshListsBtn = btn("↻ Atualizar listas salvas", false);
-        refreshListsBtn.setOnClickListener(v -> refreshSavedLists(true));
-        pageInsert.addView(refreshListsBtn, lpM(-1, -2, 8));
-        savedListsStatus = tv("", 14, MUTED);
-        pageInsert.addView(savedListsStatus, lpM(-1, -2, 6));
-        providersBox = new LinearLayout(this);
-        providersBox.setOrientation(LinearLayout.VERTICAL);
-        pageInsert.addView(providersBox, lpM(-1, -2, 4));
-        updateSavedListsUi();
-        // v3.20: provedor GitHub genérico (repositório/pasta/arquivo do usuário)
-        LinearLayout ghCard = new LinearLayout(this);
-        ghCard.setOrientation(LinearLayout.VERTICAL);
-        ghCard.setBackground(rounded(SURFACE, CORNER_DP));
-        ghCard.setPadding(dp(14), dp(12), dp(14), dp(14));
-        TextView ghH = tv("Listas de um repositório do GitHub", 19, TEXT);
-        ghH.setTypeface(null, Typeface.BOLD);
-        ghCard.addView(ghH);
-        ghCard.addView(tv("Cola o link de um repositório, de uma pasta ou de um arquivo "
+        listCard.addView(fetchBtn, lpM(-1, dp(48), 10));
+        progress = new ProgressBar(this);
+        progress.setVisibility(View.GONE);
+        listCard.addView(progress, lpM(-1, -2, 8));
+        cancelImportBtn = btn("⏹ Cancelar importação (parcial fica salvo)", false);
+        cancelImportBtn.setVisibility(View.GONE);
+        cancelImportBtn.setOnClickListener(v -> requestCancelSync());
+        listCard.addView(cancelImportBtn, lpM(-1, -2, 8));
+        insertStatus = tv("", 15, TEXT2);
+        insertStatus.setBackground(rounded(SURFACE2, CORNER_DP));
+        insertStatus.setPadding(dp(14), dp(12), dp(14), dp(12));
+        insertStatus.setVisibility(View.GONE);
+        listCard.addView(insertStatus, lpM(-1, -2, 10));
+        listCard.addView(settingsDivider());
+        listCard.addView(settingsRowTitle("Listas de um repositório do GitHub"));
+        listCard.addView(tv("Cola o link de um repositório, de uma pasta ou de um arquivo "
                 + ".m3u/.m3u8 do GitHub. O app acha os arquivos de lista, importa e guarda "
                 + "como provedor: quando um arquivo muda lá, ele atualiza aqui junto com as "
-                + "listas salvas. Nenhum repositório vem embutido.", 15, MUTED));
+                + "listas salvas. Nenhum repositório vem embutido.", 14, TEXT2));
         EditText ghIn = et("https://github.com/dono/repositorio");
         ghIn.setSingleLine(false); ghIn.setMinLines(2);
         ghIn.setInputType(InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        ghCard.addView(ghIn, lpM(-1, -2, 8));
-        Button ghBtn = btn("Conectar e importar do GitHub", true);
+        listCard.addView(ghIn, lpM(-1, -2, 8));
+        ghBtn = btn("Conectar e importar do GitHub", false);
         ghBtn.setOnClickListener(v -> connectGithub(ghIn.getText().toString().trim()));
-        ghCard.addView(ghBtn, lpM(-1, -2, 8));
-        pageInsert.addView(ghCard, lpM(-1, -2, 10));
-
-        progress = new ProgressBar(this);
-        progress.setVisibility(View.GONE);
-        pageInsert.addView(progress, lpM(-1, -2, 8));
-        cancelImportBtn = btn("⏹ Cancelar importação (parcial fica salvo)", false);
-        cancelImportBtn.setVisibility(View.GONE);
-        cancelImportBtn.setOnClickListener(v -> {
-            importCancelled = true;
-            cancelImportBtn.setEnabled(false);
-            cancelImportBtn.setText("Cancelando…");
-            log("Importar: cancelamento pedido pelo usuário");
-        });
-        pageInsert.addView(cancelImportBtn, lpM(-1, -2, 8));
-
-        insertStatus = tv("", 17, MUTED);
-        insertStatus.setBackground(rounded(SURFACE, 6));
-        insertStatus.setPadding(dp(16), dp(14), dp(16), dp(14));
-        insertStatus.setVisibility(View.GONE);
-        pageInsert.addView(insertStatus, lpM(-1, -2, 10));
-
-        pageInsert.addView(tv("— ou —", 16, MUTED));
-        pageInsert.addView(tv("Cola o conteúdo da lista:", 18, TEXT));
+        listCard.addView(ghBtn, lpM(-1, dp(48), 8));
+        listCard.addView(settingsDivider());
+        listCard.addView(settingsRowTitle("Colar conteúdo ou abrir arquivo"));
         pasteIn = et("#EXTM3U …");
         pasteIn.setMinLines(5);
         pasteIn.setGravity(Gravity.TOP);
-        pageInsert.addView(pasteIn, lpM(-1, -2, 6));
-        Button gp = btn("✅ Usar conteúdo colado", false);
-        gp.setOnClickListener(v -> importFromPaste(pasteIn.getText().toString()));
-        pageInsert.addView(gp, lpM(-1, -2, 10));
-
-        Button gf = btn("Abrir arquivo .m3u / .m3u8 / .zip do celular", false);
-        gf.setOnClickListener(v -> {
+        listCard.addView(pasteIn, lpM(-1, -2, 6));
+        pasteBtn = btn("✅ Usar conteúdo colado", false);
+        pasteBtn.setOnClickListener(v -> importFromPaste(pasteIn.getText().toString()));
+        listCard.addView(pasteBtn, lpM(-1, dp(48), 10));
+        fileBtn = btn("Abrir arquivo .m3u / .m3u8 / .zip do celular", false);
+        fileBtn.setOnClickListener(v -> {
+            if (syncBusyGuard(true)) return;
             if (!ensureNameFilterReady()) return;
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
             startActivityForResult(i, reqFile);
         });
-        pageInsert.addView(gf, lpM(-1, -2, 10));
-
-
-        // --- Filtro de importação por nomes (v2.0) ---
-        pageInsert.addView(tv("Importar só os canais que você quer", 18, TEXT), lpM(-1, -2, 16));
-        pageInsert.addView(tv("Com o filtro ligado, só entram canais cujo nome casa com a grade "
+        listCard.addView(fileBtn, lpM(-1, dp(48), 8));
+        listCard.addView(settingsDivider());
+        listCard.addView(settingsRowTitle("Importar só os canais que você quer"));
+        listCard.addView(tv("Com o filtro ligado, só entram canais cujo nome casa com a grade "
                 + "ou com tua lista de nomes. Todas as variantes (HD, SD, outros servidores) "
-                + "do mesmo canal ficam — dá pra juntar depois.", 15, MUTED));
+                + "do mesmo canal ficam — dá pra juntar depois.", 14, TEXT2));
         nameFilterOn = prefs.getBoolean("nameFilterOn", false);
         useCustomNames = prefs.getBoolean("useCustomNames", false);
-        nameFilterBox = new CheckBox(this);
+        nameFilterBox = new Switch(this);
         nameFilterBox.setText("Importar só canais da grade/nomes");
-        nameFilterBox.setTextColor(TEXT);
-        nameFilterBox.setTextSize(16);
+        styleSwitch(nameFilterBox);
         nameFilterBox.setChecked(nameFilterOn);
         nameFilterBox.setOnCheckedChangeListener((v, checked) -> {
             nameFilterOn = checked;
@@ -3677,14 +4293,14 @@ public class MainActivity extends Activity {
             log("Filtro de nomes: " + (checked ? "LIGADO" : "desligado"));
             updateNameFilterUi();
         });
-        pageInsert.addView(nameFilterBox, lpM(-1, -2, 8));
+        listCard.addView(nameFilterBox, lpM(-1, -2, 6));
         nameSourceBtn = btn("", false);
         nameSourceBtn.setOnClickListener(v -> {
             useCustomNames = !useCustomNames;
             prefs.edit().putBoolean("useCustomNames", useCustomNames).apply();
             updateNameFilterUi();
         });
-        pageInsert.addView(nameSourceBtn, lpM(-1, -2, 8));
+        listCard.addView(nameSourceBtn, lpM(-1, -2, 8));
         customNamesIn = et("Um nome por linha…\nGlobo\nSBT\nESPN");
         customNamesIn.setMinLines(4);
         customNamesIn.setGravity(Gravity.TOP);
@@ -3696,7 +4312,7 @@ public class MainActivity extends Activity {
                 prefs.edit().putString("customNames", e.toString()).apply();
             }
         });
-        pageInsert.addView(customNamesIn, lpM(-1, -2, 6));
+        listCard.addView(customNamesIn, lpM(-1, -2, 6));
         pickNamesBtn = btn("Escolher .txt com nomes", false);
         pickNamesBtn.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -3704,59 +4320,47 @@ public class MainActivity extends Activity {
             i.setType("text/*");
             startActivityForResult(i, reqNames);
         });
-        pageInsert.addView(pickNamesBtn, lpM(-1, -2, 8));
+        listCard.addView(pickNamesBtn, lpM(-1, -2, 8));
         cleanGradeBtn = btn("Limpar biblioteca mantendo só grade/nomes", false);
         cleanGradeBtn.setOnClickListener(v -> confirmCleanKeepingNames());
-        pageInsert.addView(cleanGradeBtn, lpM(-1, -2, 8));
+        listCard.addView(cleanGradeBtn, lpM(-1, -2, 8));
         updateNameFilterUi();
-
+        listCard.addView(settingsDivider());
         replaceBtn = btn("Modo: somar à lista atual (toca pra substituir)", false);
         replaceBtn.setOnClickListener(v -> {
             replaceMode = !replaceMode;
             replaceBtn.setText(replaceMode
                     ? "Modo: SUBSTITUIR lista atual na próxima importação"
                     : "Modo: somar à lista atual (toca pra substituir)");
-            replaceBtn.setBackground(rounded(replaceMode ? ACCENT : SURFACE2, 6));
+            replaceBtn.setBackground(pillBg(replaceMode ? ACCENT : CARD,
+                    replaceMode ? 0 : BORDER));
             log("Importar: modo " + (replaceMode ? "SUBSTITUIR" : "somar/acumular"));
         });
-        pageInsert.addView(replaceBtn, lpM(-1, -2, 14));
-        pageInsert.addView(tv("Por padrão, cada lista ou canal novo SOMA aos que já estão no aparelho "
-                + "(sem duplicar o mesmo link). Substituir só se você ligar o modo acima.", 15, MUTED));
-
+        listCard.addView(replaceBtn, lpM(-1, -2, 4));
+        listCard.addView(tv("Por padrão, cada lista ou canal novo SOMA aos que já estão no aparelho "
+                + "(sem duplicar o mesmo link). Substituir só se você ligar o modo acima.", 14, TEXT2));
         Button clearBtn = btn("Apagar todos os canais", false);
         clearBtn.setOnClickListener(v -> confirmDeleteAll());
-        pageInsert.addView(clearBtn, lpM(-1, -2, 10));
-
-        autoRemoveBox = new CheckBox(this);
+        listCard.addView(clearBtn, lpM(-1, -2, 10));
+        autoRemoveBox = new Switch(this);
         autoRemoveBox.setText("Excluir automaticamente os sem sinal depois do teste (favoritos ficam)");
-        autoRemoveBox.setTextColor(TEXT);
-        autoRemoveBox.setTextSize(14);
+        styleSwitch(autoRemoveBox);
         autoRemoveBox.setChecked(prefs.getBoolean("autoRemoveNoSignal", false));
         autoRemoveBox.setOnCheckedChangeListener((v, checked) -> {
             prefs.edit().putBoolean("autoRemoveNoSignal", checked).apply();
             log("Sem sinal: exclusão automática após teste " + (checked ? "LIGADA" : "desligada"));
         });
-        pageInsert.addView(autoRemoveBox, lpM(-1, -2, 14));
+        listCard.addView(autoRemoveBox, lpM(-1, -2, 8));
+        pageInsert.addView(listCard);
 
-        updateBtn = btn("Procurar atualizações", false);
-        updateBtn.setOnClickListener(v -> checkUpdates(true));
-        pageInsert.addView(updateBtn, lpM(-1, -2, 18));
-        updateStatus = tv("Versão instalada: " + VERSION, 15, MUTED);
-        pageInsert.addView(updateStatus);
-
-        // v3.18 Guia de programação (EPG/XMLTV) — fonte do usuário
-        LinearLayout epgCard = new LinearLayout(this);
-        epgCard.setOrientation(LinearLayout.VERTICAL);
-        epgCard.setBackground(rounded(SURFACE, CORNER_DP));
-        epgCard.setPadding(dp(14), dp(12), dp(14), dp(14));
-        TextView epgH = tv("Guia de programação (EPG)", 19, TEXT);
-        epgH.setTypeface(null, Typeface.BOLD);
-        epgCard.addView(epgH);
+        // Guia de programação (EPG/XMLTV) — fonte do usuário
+        LinearLayout epgCard = settingsCard();
+        epgCard.addView(settingsRowTitle("Guia de programação (EPG)"));
         epgCard.addView(tv("Cola o link XMLTV do teu provedor (pode ser .xml ou .xml.gz). "
                 + "O app mostra o que está passando agora e a seguir nos canais ao vivo, "
                 + "casando pelo tvg-id da lista ou pelo nome do canal. "
                 + "Se a lista já trouxer o guia no cabeçalho, ele entra sozinho. "
-                + "Nenhum guia vem embutido.", 15, MUTED));
+                + "Nenhum guia vem embutido.", 14, TEXT2));
         epgUrlIn = et("https://…/guia.xml ou guia.xml.gz");
         epgUrlIn.setSingleLine(false);
         epgUrlIn.setMinLines(2);
@@ -3770,7 +4374,7 @@ public class MainActivity extends Activity {
             if (u.isEmpty()) { updateEpgUi(); toast("Cola o link do guia primeiro"); return; }
             refreshEpg(true);
         });
-        epgCard.addView(epgRefreshBtn, lpM(-1, -2, 8));
+        epgCard.addView(epgRefreshBtn, lpM(-1, dp(48), 8));
         Button epgClearBtn = btn("Remover guia", false);
         epgClearBtn.setOnClickListener(v -> {
             prefs.edit().remove("epgUrl").remove("epgUpdatedAt").apply();
@@ -3782,24 +4386,83 @@ public class MainActivity extends Activity {
             toast("Guia removido");
         });
         epgCard.addView(epgClearBtn, lpM(-1, -2, 8));
-        epgStatus = tv("", 14, MUTED);
+        epgStatus = tv("", 14, TEXT2);
         epgCard.addView(epgStatus, lpM(-1, -2, 6));
-        pageInsert.addView(epgCard, lpM(-1, -2, 18));
+        pageInsert.addView(epgCard, lpM(-1, -2, 12));
         updateEpgUi();
 
-        // v3.19 backup/sincronização por arquivo (conceito OpenTV)
-        LinearLayout bkCard = new LinearLayout(this);
-        bkCard.setOrientation(LinearLayout.VERTICAL);
-        bkCard.setBackground(rounded(SURFACE, CORNER_DP));
-        bkCard.setPadding(dp(14), dp(12), dp(14), dp(14));
-        TextView bkH = tv("Backup e sincronização", 19, TEXT);
-        bkH.setTypeface(null, Typeface.BOLD);
-        bkCard.addView(bkH);
+        // ---- Legenda ----
+        pageInsert.addView(groupLabel("Legenda"));
+        LinearLayout subCard = settingsCard();
+        Switch subAlways = new Switch(this);
+        subAlways.setText("Legenda sempre ligada quando houver faixa");
+        styleSwitch(subAlways);
+        subAlways.setChecked(prefs.getBoolean("subAlwaysOn", true));
+        subAlways.setOnCheckedChangeListener((v, checked) -> {
+            prefs.edit().putBoolean("subAlwaysOn", checked).apply();
+            if (player != null) {
+                try {
+                    player.setTrackSelectionParameters(
+                            player.getTrackSelectionParameters().buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !checked)
+                                    .build());
+                } catch (Exception ignored) {}
+            }
+            log("Legenda: sempre ligada " + (checked ? "LIGADA" : "desligada"));
+        });
+        subCard.addView(subAlways);
+        subCard.addView(settingsDivider());
+        subCard.addView(settingsRowTitle("Tamanho da legenda"));
+        LinearLayout sizeRow = new LinearLayout(this);
+        String[] sizeLabels = {"P", "M", "G"};
+        float[] sizeVals = {18f, 22f, 28f};
+        Button[] sizeBtns = new Button[3];
+        Runnable syncSize = () -> {
+            int sel = capSize <= 19 ? 0 : capSize <= 25 ? 1 : 2;
+            for (int i = 0; i < 3; i++) chipStyle(sizeBtns[i], i == sel);
+        };
+        for (int i = 0; i < 3; i++) {
+            sizeBtns[i] = btn(sizeLabels[i], false);
+            final float val = sizeVals[i];
+            sizeBtns[i].setOnClickListener(v -> {
+                capSize = val;
+                persistSubStyle();
+                syncSize.run();
+                log("Legenda: tamanho=" + Math.round(capSize));
+            });
+            LinearLayout.LayoutParams sp2 = lpW(0, dp(44), 1);
+            if (i > 0) sp2.leftMargin = dp(8);
+            sizeRow.addView(sizeBtns[i], sp2);
+        }
+        syncSize.run();
+        subCard.addView(sizeRow, lpM(-1, -2, 6));
+        subCard.addView(settingsDivider());
+        Switch subBg = new Switch(this);
+        subBg.setText("Fundo preto atrás do texto");
+        styleSwitch(subBg);
+        subBg.setChecked(subBgAlpha > 0);
+        subBg.setOnCheckedChangeListener((v, checked) -> {
+            subBgAlpha = checked ? 190 : 0;
+            persistSubStyle();
+            log("Legenda: fundo " + (checked ? "ligado" : "desligado"));
+        });
+        subCard.addView(subBg);
+        Button subAppearBtn = btn("Cor, posição e mais", false);
+        subAppearBtn.setOnClickListener(v -> subtitleAppearance());
+        subCard.addView(subAppearBtn, lpM(-1, -2, 8));
+        Button subSyncBtn = btn("Ajuste de sincronia", false);
+        subSyncBtn.setOnClickListener(v -> subtitleOffset());
+        subCard.addView(subSyncBtn, lpM(-1, -2, 8));
+        pageInsert.addView(subCard);
+
+        // ---- Backup e sincronização ----
+        pageInsert.addView(groupLabel("Backup e sincronização"));
+        LinearLayout bkCard = settingsCard();
         bkCard.addView(tv("Exporta provedores (links das listas), favoritos, "
                 + "progresso e ajustes num arquivo JSON pra guardar ou levar pra "
                 + "outro aparelho. Importar soma ao que já existe, sem apagar nada. "
                 + "Atenção: o arquivo contém os links das tuas listas (com senha, "
-                + "se tiver) — guarda como senha.", 15, MUTED));
+                + "se tiver) — guarda como senha.", 14, TEXT2));
         Button bkExp = btn("Exportar backup (.json)", true);
         bkExp.setOnClickListener(v -> new AlertDialog.Builder(this)
                 .setTitle("Exportar backup?")
@@ -3812,7 +4475,7 @@ public class MainActivity extends Activity {
                     i.putExtra(Intent.EXTRA_TITLE, "lumetv-backup.json");
                     startActivityForResult(i, reqBackupExport);
                 }).setNegativeButton("Cancelar", null).show());
-        bkCard.addView(bkExp, lpM(-1, -2, 8));
+        bkCard.addView(bkExp, lpM(-1, dp(48), 10));
         Button bkImp = btn("Importar backup (.json)", false);
         bkImp.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -3821,17 +4484,38 @@ public class MainActivity extends Activity {
             startActivityForResult(i, reqBackupImport);
         });
         bkCard.addView(bkImp, lpM(-1, -2, 8));
-        pageInsert.addView(bkCard, lpM(-1, -2, 18));
+        pageInsert.addView(bkCard);
 
-        TextView sysH = tv("Sistema", 19, TEXT);
-        sysH.setTypeface(null, Typeface.BOLD);
-        pageInsert.addView(sysH, lpM(-1, -2, 18));
+        // ---- Sistema ----
+        pageInsert.addView(groupLabel("Sistema"));
+        LinearLayout sysCard = settingsCard();
+        updateBtn = btn("Procurar atualizações", false);
+        updateBtn.setOnClickListener(v -> checkUpdates(true));
+        sysCard.addView(updateBtn, lpM(-1, dp(48), 0));
+        updateStatus = tv("Versão instalada: " + VERSION, 14, TEXT2);
+        sysCard.addView(updateStatus, lpM(-1, -2, 6));
+        sysCard.addView(settingsDivider());
         Button logsBtn = btn("Logs do app", false);
         logsBtn.setOnClickListener(v -> { show(pageLogs);
             logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN)); });
-        pageInsert.addView(logsBtn, lpM(-1, -2, 8));
-        pageInsert.addView(tv("Sem nenhuma lista embutida. Se algo der errado, os Logs "
-                + "mostram o que aconteceu (com senha escondida) pra você me mandar.", 15, MUTED));
+        sysCard.addView(logsBtn, lpM(-1, -2, 0));
+        sysCard.addView(tv("Sem nenhuma lista embutida. Se algo der errado, os Logs "
+                + "mostram o que aconteceu (com senha escondida) pra você me mandar.", 14, TEXT2));
+        sysCard.addView(settingsDivider());
+        Button reservedOpenBtn = btn("Área reservada", false);
+        reservedOpenBtn.setTextColor(TEXT3);
+        reservedOpenBtn.setOnClickListener(v -> openReserved());
+        sysCard.addView(reservedOpenBtn, lpM(-1, -2, 0));
+        Button pinBtn = btn("PIN da área reservada", false);
+        pinBtn.setTextColor(TEXT3);
+        pinBtn.setOnClickListener(v -> managePin());
+        sysCard.addView(pinBtn, lpM(-1, -2, 8));
+        pageInsert.addView(sysCard);
+        for (EditText e : new EditText[]{urlIn, ghIn, pasteIn, customNamesIn, epgUrlIn}) {
+            GradientDrawable fieldBg = rounded(CARD, CORNER_DP);
+            fieldBg.setStroke(dp(1), BORDER);
+            e.setBackground(fieldBg);
+        }
     }
 
 
@@ -3852,7 +4536,8 @@ public class MainActivity extends Activity {
 
     /** Limpa a biblioteca mantendo só o que casa com grade/nomes. */
     void confirmCleanKeepingNames() {
-        long total = dbCount("SELECT COUNT(*) FROM channels", null);
+        if (syncBusyGuard(true)) return;
+        long total = dbCount("SELECT COUNT(*) FROM channels WHERE COALESCE(is_adult,0)=0", null);
         if (total == 0) { toast("Nenhum canal na biblioteca"); return; }
         final NameFilter filter;
         if (nameFilterOn) {
@@ -3881,7 +4566,8 @@ public class MainActivity extends Activity {
                         "INSERT OR IGNORE INTO keep_urls(url) VALUES(?)");
                 db.beginTransaction();
                 int batch = 0;
-                try (Cursor cur = db.rawQuery("SELECT name,url FROM channels", null)) {
+                try (Cursor cur = db.rawQuery(
+                        "SELECT name,url FROM channels WHERE COALESCE(is_adult,0)=0", null)) {
                     while (cur.moveToNext()) {
                         if (filter.match(cur.getString(0)) >= 0) {
                             ins.clearBindings();
@@ -3907,7 +4593,8 @@ public class MainActivity extends Activity {
             }
             final long keepF = keep, removeF = total - keep;
             final long favRemove = dbCount("SELECT COUNT(*) FROM favorites f JOIN channels c "
-                    + "ON c.url=f.url WHERE c.url NOT IN (SELECT url FROM keep_urls)", null);
+                    + "ON c.url=f.url WHERE COALESCE(c.is_adult,0)=0 "
+                    + "AND c.url NOT IN (SELECT url FROM keep_urls)", null);
             runOnUiThread(() -> {
                 setBusy(false, null);
                 if (removeF == 0) {
@@ -3926,7 +4613,7 @@ public class MainActivity extends Activity {
                                 + "\n\nNão dá pra desfazer (dá pra importar a lista de novo).")
                         .setPositiveButton("Limpar (" + removeF + " saem)", (d, w) -> {
                             int removed = db.delete("channels",
-                                    "url NOT IN (SELECT url FROM keep_urls)", null);
+                                    "COALESCE(is_adult,0)=0 AND url NOT IN (SELECT url FROM keep_urls)", null);
                             db.execSQL("DELETE FROM favorites WHERE url NOT IN (SELECT url FROM channels)");
                             db.execSQL("DELETE FROM health WHERE url NOT IN (SELECT url FROM channels)");
                             db.delete("keep_urls", null, null);
@@ -3951,22 +4638,31 @@ public class MainActivity extends Activity {
     }
 
     void setInsertStatus(String msg, int color) {
-        insertStatus.setText(msg);
-        insertStatus.setTextColor(color);
-        insertStatus.setVisibility(View.VISIBLE);
+        if (insertStatus == null) return;
+        if (!msg.equals(String.valueOf(insertStatus.getText())))
+            insertStatus.setText(msg);
+        if (insertStatus.getCurrentTextColor() != color)
+            insertStatus.setTextColor(color);
+        if (insertStatus.getVisibility() != View.VISIBLE)
+            insertStatus.setVisibility(View.VISIBLE);
     }
 
+    /** Ocupado genérico (limpeza etc.). Durante job de sincronização,
+     *  quem manda nos botões é syncUiState(). */
     void setBusy(boolean busy, String msg) {
-        progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+        if (activeSyncJob != null) { syncUiState(); return; }
+        if (progress != null) progress.setVisibility(busy ? View.VISIBLE : View.GONE);
         if (cancelImportBtn != null) {
             cancelImportBtn.setVisibility(busy ? View.VISIBLE : View.GONE);
             cancelImportBtn.setEnabled(true);
             cancelImportBtn.setText("⏹ Cancelar importação (parcial fica salvo)");
         }
-        fetchBtn.setEnabled(!busy);
-        if (refreshListsBtn != null) refreshListsBtn.setEnabled(!busy && !refreshingLists);
-        fetchBtn.setText(busy ? "Carregando…" : "⬇ Carregar lista do link");
+        if (fetchBtn != null) {
+            fetchBtn.setEnabled(!busy);
+            fetchBtn.setText(busy ? "Carregando…" : "⬇ Carregar lista do link");
+        }
         if (msg != null) setInsertStatus(msg, MUTED);
+        if (!busy) syncUiState();
     }
 
     // ---------- Logs ----------
@@ -3975,7 +4671,7 @@ public class MainActivity extends Activity {
         pageLogs.setOrientation(LinearLayout.VERTICAL);
         content.addView(pageLogs, lpW(-1, 0, 1));
 
-        Button backSettings = btn("← Configurações", false);
+        Button backSettings = btn("← Ajustes", false);
         backSettings.setOnClickListener(v -> goNav(4));
         pageLogs.addView(backSettings, lp(-2, dp(44)));
         TextView h = tv("Logs", 26, TEXT);
@@ -4011,7 +4707,7 @@ public class MainActivity extends Activity {
         pageLogs.addView(row, lpM(-1, -2, 8));
 
         logScroll = new ScrollView(this);
-        logScroll.setBackground(rounded(SURFACE, 6));
+        logScroll.setBackground(cardBg());
         logView = tv(logBuf.toString(), 13, Color.rgb(220, 214, 245));
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -4105,38 +4801,600 @@ public class MainActivity extends Activity {
         prefs.edit().putLong("savedListsCheckedAt", System.currentTimeMillis()).apply();
         runOnUiThread(this::updateSavedListsUi);
     }
-    void updateSavedListsUi() {
-        if (savedListsStatus == null) return;
-        java.util.List<Provider> all = loadProviders();
+
+    // ---------- Sincronização de listas: trava única + job persistido ----------
+    // Um job por vez, venha de onde vier (link, texto, arquivo, listas
+    // salvas, GitHub, migração). O estado mora em prefs próprias
+    // ("syncjob", arquivo pequeno: commit de checkpoint não reescreve os
+    // logs) e sobrevive à morte do processo: ao reabrir, retoma do
+    // checkpoint (provedores concluídos pulados; provedor interrompido
+    // re-baixa mas pula no parse os canais já commitados — sem reescrever
+    // o que já entrou; dedupe por URL protege o resto). Clique repetido
+    // durante o job é no-op visível: não inicia outra thread, não reseta
+    // cancelamento/UI. Cancelar só pelo botão Cancelar (ou ação da
+    // notificação). Force-stop do Android mata tudo e nenhum app retoma
+    // sozinho depois disso — o checkpoint continua aqui e a retomada
+    // acontece na próxima abertura manual.
+    static final Object SYNC_LOCK = new Object();
+    static volatile SyncJob activeSyncJob = null;
+
+    static class SyncJob {
+        String id = "", type = "", label = "", state = "running"; // running|failed
+        boolean manual = true, fresh = false;
+        JSONArray queue = new JSONArray(); // {url,name,kind}
+        int index = 0; // provedor atual na fila
+        String currentName = "", currentFile = ""; // arquivo GitHub atual
+        long checkpointRead = 0, checkpointParsed = 0, checkpointNovos = 0,
+                checkpointExistentes = 0, checkpointFiltered = 0;
+        long doneParsed = 0, doneNovos = 0; // provedores já concluídos
+        int doneOk = 0, doneFail = 0;
+        boolean replace = false, replaceDone = false;
+        boolean filterOn = false, filterCustom = false;
+        String customNames = "";
+        String payloadKind = "", payload = "", payloadSource = "";
+        String namesPayload = "";
+        transient String customNamesTransient = "";
+        boolean payloadReady = false;
+        long startedAt = 0, runStartedAt = 0, updatedAt = 0;
+        int resumedCount = 0;
+        String status = "";
+        transient String outcome = null; // ok|cancelado|erro (só em memória)
+        JSONObject toJson() {
+            JSONObject j = new JSONObject();
+            try {
+                j.put("id", id); j.put("type", type); j.put("label", label);
+                j.put("state", state); j.put("manual", manual);
+                j.put("queue", queue); j.put("index", index);
+                j.put("currentName", currentName); j.put("currentFile", currentFile);
+                j.put("cpRead", checkpointRead); j.put("cpParsed", checkpointParsed);
+                j.put("cpNovos", checkpointNovos); j.put("cpExist", checkpointExistentes);
+                j.put("cpFiltered", checkpointFiltered);
+                j.put("doneParsed", doneParsed); j.put("doneNovos", doneNovos);
+                j.put("doneOk", doneOk); j.put("doneFail", doneFail);
+                j.put("replace", replace); j.put("replaceDone", replaceDone);
+                j.put("filterOn", filterOn); j.put("filterCustom", filterCustom);
+                j.put("customNames", customNames);
+                j.put("payloadKind", payloadKind); j.put("payload", payload);
+                j.put("namesPayload", namesPayload);
+                j.put("payloadSource", payloadSource); j.put("payloadReady", payloadReady);
+                j.put("startedAt", startedAt); j.put("updatedAt", updatedAt);
+                j.put("resumedCount", resumedCount); j.put("status", status);
+            } catch (Exception ignored) {}
+            return j;
+        }
+        static SyncJob fromJson(JSONObject j) {
+            SyncJob o = new SyncJob();
+            o.id = j.optString("id", ""); o.type = j.optString("type", "");
+            o.label = j.optString("label", ""); o.state = j.optString("state", "running");
+            o.manual = j.optBoolean("manual", true);
+            JSONArray q = j.optJSONArray("queue");
+            o.queue = q == null ? new JSONArray() : q;
+            o.index = j.optInt("index", 0);
+            o.currentName = j.optString("currentName", "");
+            o.currentFile = j.optString("currentFile", "");
+            o.checkpointRead = j.optLong("cpRead", 0);
+            o.checkpointParsed = j.optLong("cpParsed", 0);
+            o.checkpointNovos = j.optLong("cpNovos", 0);
+            o.checkpointExistentes = j.optLong("cpExist", 0);
+            o.checkpointFiltered = j.optLong("cpFiltered", 0);
+            o.doneParsed = j.optLong("doneParsed", 0);
+            o.doneNovos = j.optLong("doneNovos", 0);
+            o.doneOk = j.optInt("doneOk", 0); o.doneFail = j.optInt("doneFail", 0);
+            o.replace = j.optBoolean("replace", false);
+            o.replaceDone = j.optBoolean("replaceDone", false);
+            o.filterOn = j.optBoolean("filterOn", false);
+            o.filterCustom = j.optBoolean("filterCustom", false);
+            o.customNames = j.optString("customNames", "");
+            o.payloadKind = j.optString("payloadKind", "");
+            o.namesPayload = j.optString("namesPayload", "");
+            o.payload = j.optString("payload", "");
+            o.payloadSource = j.optString("payloadSource", "");
+            o.payloadReady = j.optBoolean("payloadReady", false);
+            o.startedAt = j.optLong("startedAt", 0);
+            o.updatedAt = j.optLong("updatedAt", 0);
+            o.resumedCount = j.optInt("resumedCount", 0);
+            o.status = j.optString("status", "");
+            return o;
+        }
+        java.util.List<Provider> queueProviders() {
+            java.util.List<Provider> out = new ArrayList<>();
+            for (int i = 0; i < queue.length(); i++) {
+                JSONObject x = queue.optJSONObject(i);
+                if (x == null) continue;
+                Provider pr = new Provider();
+                pr.url = x.optString("url", ""); pr.name = x.optString("name", "");
+                pr.kind = x.optString("kind", "url");
+                out.add(pr);
+            }
+            return out;
+        }
+        String queueUrlsKey() {
+            StringBuilder b = new StringBuilder();
+            for (Provider pr : queueProviders()) b.append(pr.kind).append('|').append(pr.url).append('\n');
+            return b.toString();
+        }
+        boolean retainOnError() {
+            return type.equals("link") || type.equals("refresh") || type.equals("arquivo");
+        }
+    }
+
+    SharedPreferences syncPrefs() { return getSharedPreferences("syncjob", 0); }
+
+    void persistSyncJob(SyncJob job) {
+        job.updatedAt = System.currentTimeMillis();
+        syncPrefs().edit()
+                .putString("jobJson", job.toJson().toString())
+                .putBoolean("active", "running".equals(job.state))
+                .putString("label", job.label)
+                .putString("status", job.status)
+                .putLong("updatedAt", job.updatedAt)
+                .commit();
+    }
+    SyncJob loadPersistedSyncJob() {
+        try {
+            String raw = syncPrefs().getString("jobJson", "");
+            if (raw.isEmpty()) return null;
+            return SyncJob.fromJson(new JSONObject(raw));
+        } catch (Exception e) {
+            log("Sincronização: estado salvo ilegível, descartando (" + e + ")");
+            clearPersistedSyncJob();
+            return null;
+        }
+    }
+    void clearPersistedSyncJob() {
+        syncPrefs().edit().clear().commit();
+    }
+    void deleteSyncPayload(SyncJob job) {
+        if (job == null) return;
+        if ("textfile".equals(job.payloadKind) && !job.payload.isEmpty()) {
+            try { new File(job.payload).delete(); } catch (Exception ignored) {}
+        }
+        if (!job.namesPayload.isEmpty()) {
+            try { new File(job.namesPayload).delete(); } catch (Exception ignored) {}
+        }
+    }
+
+    SyncJob newSyncJob(String type, String label, boolean manual,
+                       java.util.List<Provider> queue) {
+        SyncJob job = new SyncJob();
+        job.id = type + "-" + System.currentTimeMillis();
+        job.type = type; job.label = label; job.manual = manual; job.fresh = true;
+        job.startedAt = System.currentTimeMillis();
+        job.status = label + "…";
+        if (queue != null) for (Provider pr : queue) {
+            JSONObject x = new JSONObject();
+            try {
+                x.put("url", pr.url); x.put("name", pr.name); x.put("kind", pr.kind);
+            } catch (Exception ignored) {}
+            job.queue.put(x);
+        }
+        return job;
+    }
+    /** Foto das opções de importação no início do job (retomada usa a
+     *  mesma foto, não o que os checkboxes disserem depois). */
+    void captureImportOptions(SyncJob job) {
+        job.replace = replaceMode;
+        job.filterOn = nameFilterOn;
+        job.filterCustom = useCustomNames;
+        String names = customNamesIn != null
+                ? customNamesIn.getText().toString()
+                : prefs.getString("customNames", "");
+        if (names.length() > 262144) {
+            // Fora do JSON: checkpoint grava o job a cada lote e não pode
+            // reescrever megabytes de nomes junto.
+            job.customNames = "";
+            job.customNamesTransient = names;
+            job.namesPayload = new File(getFilesDir(), "sync-names.txt").getAbsolutePath();
+        } else {
+            job.customNames = names;
+        }
+    }
+    void consumeReplaceModeUi() {
+        if (!replaceMode) return;
+        replaceMode = false;
+        runOnUiThread(() -> {
+            if (replaceBtn != null) {
+                replaceBtn.setText("Modo: somar à lista atual (toca pra substituir)");
+                replaceBtn.setBackground(rounded(SURFACE2, 6));
+            }
+        });
+    }
+
+    String currentSyncLabel() {
+        SyncJob job = activeSyncJob;
+        if (job != null) return job.label;
+        SyncJob p = loadPersistedSyncJob();
+        return p == null ? "" : p.label;
+    }
+
+    /** Guarda de entrada: true = já tem job rodando (ou interrompido
+     *  sendo retomado agora); o clique repetido não faz nada além de
+     *  mostrar o estado. Não reseta cancelamento nem UI. */
+    boolean syncBusyGuard(boolean manual) {
+        if (activeSyncJob == null) {
+            SyncJob p = loadPersistedSyncJob();
+            if (p != null && "running".equals(p.state)) {
+                // Thread morreu com o processo: retoma do checkpoint em
+                // vez de começar outra importação por cima.
+                if (resumeInterruptedSyncIfAny("entrada com job interrompido")) {
+                    if (manual && activeSyncJob != null)
+                        setInsertStatus("⏳ Já atualizando: " + activeSyncJob.label
+                                + "\n" + activeSyncJob.status, MUTED);
+                    return true;
+                }
+                return false; // job inválido foi limpo com aviso; entrada segue
+            }
+        }
+        SyncJob job = activeSyncJob;
+        if (job == null) return false;
+        log("Sincronização: entrada ignorada, já atualizando: " + job.label
+                + " (" + job.status + ")");
+        if (manual) {
+            toast("Já atualizando: " + job.label);
+            setInsertStatus("⏳ Já atualizando: " + job.label + "\n" + job.status
+                    + "\nClique repetido ignorado — pra parar, usa o botão Cancelar.", MUTED);
+        }
+        return true;
+    }
+
+    boolean syncJobMatches(SyncJob paused, SyncJob wanted) {
+        if (!paused.type.equals(wanted.type)) return false;
+        if (paused.type.equals("refresh")) return true; // retoma a fila pausada
+        if (paused.type.equals("link"))
+            return paused.queueUrlsKey().equals(wanted.queueUrlsKey());
+        if (paused.type.equals("arquivo"))
+            return paused.payload.equals(wanted.payload);
+        return false;
+    }
+
+    /** Tenta virar o job ativo. Devolve o job a executar (pode ser o
+     *  pausado retomado) ou null se já há um rodando. */
+    SyncJob tryAcquireSync(SyncJob wanted) {
+        synchronized (SYNC_LOCK) {
+            if (activeSyncJob != null) return null;
+            SyncJob persisted = loadPersistedSyncJob();
+            SyncJob use = wanted;
+            if (persisted != null && "running".equals(persisted.state)
+                    && !persisted.id.equals(wanted.id))
+                return null; // interrompido: quem chama retoma ele, não este
+            if (persisted != null && "failed".equals(persisted.state)) {
+                if (syncJobMatches(persisted, wanted)) {
+                    use = persisted;
+                    use.manual = wanted.manual;
+                    use.state = "running";
+                    use.resumedCount++;
+                    log("Sincronização: retomando job pausado por erro: " + use.label
+                            + " do checkpoint de " + use.checkpointRead + " canais lidos");
+                } else {
+                    log("Sincronização: checkpoint pausado de '" + persisted.label
+                            + "' (" + persisted.checkpointRead
+                            + " canais lidos) descartado por nova entrada '"
+                            + wanted.label + "'; parcial já importado fica salvo");
+                    deleteSyncPayload(persisted);
+                    clearPersistedSyncJob();
+                }
+            }
+            use.outcome = null;
+            use.runStartedAt = System.currentTimeMillis();
+            if (use.startedAt == 0) use.startedAt = use.runStartedAt;
+            activeSyncJob = use;
+            importCancelled = false;
+            syncPrefs().edit().putBoolean("cancelRequested", false).commit();
+            syncStartNav = navDest;
+            syncUserMovedAway = false;
+            persistSyncJob(use);
+            if (use.fresh) consumeReplaceModeUi();
+            startListSync(use.label);
+            log("Sincronização: " + (use.resumedCount > 0 ? "RETOMADA " : "início ")
+                    + use.label + " (tipo=" + use.type + ", fila=" + use.queue.length()
+                    + ", índice=" + use.index + ", checkpoint=" + use.checkpointRead
+                    + " canais lidos, retomadas=" + use.resumedCount + ")");
+            runOnUiThread(this::syncUiState);
+            return use;
+        }
+    }
+
+    void dispatchSyncJob(SyncJob job) {
+        startSyncWorker(job, () -> {
+            switch (job.type) {
+                case "refresh": runRefreshJob(job); break;
+                case "link": runLinkJob(job); break;
+                case "texto": runTextJob(job, null); break;
+                case "arquivo": runFileJob(job); break;
+                case "migracao": runMigrationJob(job); break;
+                default: job.outcome = "erro"; log("Sincronização: tipo desconhecido " + job.type);
+            }
+        });
+    }
+
+    void startSyncWorker(SyncJob job, Runnable body) {
+        Thread t = new Thread(() -> {
+            try {
+                body.run();
+                if (job.outcome == null) job.outcome = "ok";
+            } catch (Exception e) {
+                job.outcome = "erro";
+                log("Sincronização: ERRO inesperado em " + job.label + ": " + e);
+            } finally {
+                completeSyncJob(job);
+            }
+        }, "lumetv-sync");
+        t.start();
+    }
+
+    void completeSyncJob(SyncJob job) {
+        long secs = Math.max(0, (System.currentTimeMillis() - job.runStartedAt) / 1000);
+        synchronized (SYNC_LOCK) {
+            if (activeSyncJob == job) activeSyncJob = null;
+        }
+        boolean retain = "erro".equals(job.outcome) && job.retainOnError();
+        if (retain) {
+            if ("refresh".equals(job.type))
+                prefs.edit().putLong("savedListsCheckedAt",
+                        System.currentTimeMillis()).apply();
+            job.state = "failed";
+            job.status = "Pausado por erro em " + job.label + " — checkpoint de "
+                    + job.checkpointRead + " canais lidos guardado. "
+                    + "Toca de novo pra retomar de onde parou.";
+            persistSyncJob(job);
+        } else {
+            deleteSyncPayload(job);
+            clearPersistedSyncJob();
+        }
+        stopListSync();
+        log("Sincronização: fim " + job.label + " — resultado=" + job.outcome
+                + ", " + (job.doneParsed + job.checkpointParsed) + " canais importados ("
+                + (job.doneNovos + job.checkpointNovos) + " novos), checkpoint="
+                + job.checkpointRead + " lidos, tempo desta rodada=" + secs + "s"
+                + (retain ? ", checkpoint PAUSADO pra retomada manual" : ""));
+        runOnUiThread(() -> {
+            // false: não apaga a mensagem detalhada que o worker acabou
+            // de mostrar (erro com motivo + checkpoint).
+            syncUiState(false);
+            updateSavedListsUi();
+            try { backfillTypesAsync(); } catch (Exception ignored) {}
+            // Pendências que esperaram a trava: migração antiga ou a
+            // checagem diária que a migração segurou.
+            if (!"migracao".equals(job.type)
+                    && !prefs.getBoolean("dbPlaylistMigrated", false))
+                migrateLegacyAsync();
+            else if ("migracao".equals(job.type))
+                maybeAutoRefreshLists();
+        });
+    }
+
+    /** Processo morreu no meio (ou thread sumiu): retoma automaticamente
+     *  do checkpoint. Job pausado por erro NÃO retoma sozinho. */
+    boolean resumeInterruptedSyncIfAny(String why) {
+        if (activeSyncJob != null) return true;
+        SyncJob job = loadPersistedSyncJob();
+        if (job == null) return false;
+        if ("failed".equals(job.state)) {
+            runOnUiThread(this::syncUiState);
+            return false;
+        }
+        if ("migracao".equals(job.type)) {
+            // Migração antiga se refaz sozinha na abertura (flag não
+            // gravada); checkpoint dela não é retomável nem precisa.
+            clearPersistedSyncJob();
+            log("Sincronização: migração interrompida (" + why
+                    + "); ela recomeça na abertura, parcial mantido por dedupe");
+            return false;
+        }
+        if (("texto".equals(job.type) || "arquivo".equals(job.type))
+                && !job.payloadReady) {
+            deleteSyncPayload(job);
+            clearPersistedSyncJob();
+            log("Sincronização: " + job.label + " foi interrompido antes de "
+                    + "guardar o conteúdo (" + why + "); parcial mantido, "
+                    + "importa de novo que o dedupe protege");
+            runOnUiThread(() -> setInsertStatus("⚠️ A importação anterior foi "
+                    + "interrompida antes de começar a ler. O parcial ficou salvo; "
+                    + "importa de novo que não duplica.", WARN));
+            return false;
+        }
+        job.resumedCount++;
+        log("Sincronização: job interrompido detectado (" + why + "): " + job.label
+                + ", checkpoint=" + job.checkpointRead + " canais lidos, índice="
+                + job.index + "/" + job.queue.length() + " — retomando sozinho");
+        SyncJob use = tryAcquireSync(job);
+        if (use == null) return activeSyncJob != null;
+        runOnUiThread(() -> {
+            toast("Retomando: " + use.label);
+            setInsertStatus("↻ Retomando de onde parou: " + use.label + "\n"
+                    + use.status, MUTED);
+        });
+        dispatchSyncJob(use);
+        return true;
+    }
+
+    void requestCancelSync() {
+        SyncJob job = activeSyncJob;
+        if (job == null) {
+            SyncJob p = loadPersistedSyncJob();
+            if (p != null && "failed".equals(p.state)) {
+                deleteSyncPayload(p);
+                clearPersistedSyncJob();
+                log("Sincronização: checkpoint pausado de '" + p.label
+                        + "' descartado pelo usuário; parcial mantido");
+                setInsertStatus("Checkpoint pausado descartado. O parcial já "
+                        + "importado continua na biblioteca.", MUTED);
+                syncUiState();
+            }
+            return;
+        }
+        importCancelled = true;
+        syncPrefs().edit().putBoolean("cancelRequested", true).commit();
+        job.status = "Cancelando " + job.label + "… o parcial fica salvo.";
+        persistSyncJob(job);
+        log("Sincronização: cancelamento pedido pelo usuário (" + job.label + ")");
+        syncUiState();
+    }
+
+    String buildSyncStatus(SyncJob job, ImportSession session) {
+        StringBuilder b = new StringBuilder(job.label);
+        int q = job.queue.length();
+        if (q > 1) b.append(" — lista ").append(job.index + 1).append('/').append(q);
+        if (job.currentName != null && !job.currentName.isEmpty())
+            b.append(" · ").append(job.currentName);
+        if (job.currentFile != null && !job.currentFile.isEmpty())
+            b.append(" · ").append(job.currentFile);
+        if (session != null)
+            b.append(": ").append(session.read).append(" canais lidos, ")
+             .append(session.parsed).append(" importados (")
+             .append(session.novos).append(" novos)");
+        return b.toString();
+    }
+
+    /** Checkpoint: chamado a cada lote transacional commitado. É o ponto
+     *  exato até onde a retomada pula no parse. */
+    void onSyncCheckpoint(SyncJob job, ImportSession session) {
+        if (job == null) return;
+        if (syncPrefs().getBoolean("cancelRequested", false)) importCancelled = true;
+        job.checkpointRead = session.read;
+        job.checkpointParsed = session.parsed;
+        job.checkpointNovos = session.novos;
+        job.checkpointExistentes = session.existentes;
+        job.checkpointFiltered = session.filteredOut;
+        if (session.replaceStarted) job.replaceDone = true;
+        job.status = buildSyncStatus(job, session) + " • checkpoint salvo";
+        persistSyncJob(job);
+        ListSyncService.progress(job.status);
+        log("Sincronização: checkpoint " + job.label + " — " + session.read
+                + " lidos, " + session.parsed + " importados (" + session.novos
+                + " novos) commitados");
+    }
+
+    /** Progresso visual/notificação com throttle: texto só, sem
+     *  reconstruir página nem forçar layout a cada lote de linhas. */
+    void updateSyncProgress(SyncJob job, ImportSession session, String extra) {
+        long now = System.currentTimeMillis();
+        if (now - lastProgressUiAt < 500) return;
+        lastProgressUiAt = now;
+        String text = buildSyncStatus(job, session)
+                + (extra == null || extra.isEmpty() ? "" : " • " + extra);
+        job.status = text;
+        ListSyncService.progress(text);
+        runOnUiThread(() -> setInsertStatus(text, MUTED));
+    }
+
+    /** Botões/progresso/cancelar refletem o job (ativo, pausado ou
+     *  nenhum) sem reconstruir a página. */
+    void syncUiState() { syncUiState(true); }
+    void syncUiState(boolean showFailedStatus) {
+        SyncJob job = activeSyncJob;
+        SyncJob persisted = job == null ? loadPersistedSyncJob() : null;
+        boolean busy = job != null;
+        boolean failed = !busy && persisted != null && "failed".equals(persisted.state);
+        if (progress != null) progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+        if (cancelImportBtn != null) {
+            cancelImportBtn.setVisibility(busy || failed ? View.VISIBLE : View.GONE);
+            if (busy) {
+                cancelImportBtn.setEnabled(!importCancelled);
+                cancelImportBtn.setText(importCancelled ? "Cancelando…"
+                        : "⏹ Cancelar importação (parcial fica salvo)");
+            } else if (failed) {
+                cancelImportBtn.setEnabled(true);
+                cancelImportBtn.setText("Descartar checkpoint pausado (parcial fica salvo)");
+            }
+        }
+        if (fetchBtn != null) {
+            fetchBtn.setEnabled(!busy);
+            fetchBtn.setText(busy ? "Atualizando… (já rodando)" : "⬇ Carregar lista do link");
+        }
+        if (ghBtn != null) {
+            ghBtn.setEnabled(!busy);
+            ghBtn.setText(busy ? "Atualizando… (já rodando)" : "Conectar e importar do GitHub");
+        }
+        if (pasteBtn != null) {
+            pasteBtn.setEnabled(!busy);
+            pasteBtn.setText(busy ? "Atualizando… aguarde" : "✅ Usar conteúdo colado");
+        }
+        if (fileBtn != null) {
+            fileBtn.setEnabled(!busy);
+            fileBtn.setText(busy ? "Atualizando… aguarde"
+                    : "Abrir arquivo .m3u / .m3u8 / .zip do celular");
+        }
+        for (Button b : providerUpdateBtns) b.setEnabled(!busy);
+        updateSavedListsUi();
+        if (busy) setInsertStatus(job.status, MUTED);
+        else if (failed && showFailedStatus)
+            setInsertStatus("⏸ " + persisted.status, WARN);
+    }
+
+    String providersSignature(java.util.List<Provider> all) {
+        StringBuilder b = new StringBuilder();
+        for (Provider pr : all)
+            b.append(pr.url).append('|').append(pr.name).append('|')
+             .append(pr.enabled).append('|').append(pr.updatedAt).append('|')
+             .append(pr.kind).append('\n');
+        return b.toString();
+    }
+    void updateSavedListsStatusText(java.util.List<Provider> all) {
         int on = 0; for (Provider pr : all) if (pr.enabled) on++;
         long at = prefs.getLong("savedListsCheckedAt", 0);
         String when = at == 0 ? "nunca" : new java.text.SimpleDateFormat("dd/MM HH:mm", Locale.ROOT)
                 .format(new java.util.Date(at));
-        savedListsStatus.setText(all.isEmpty()
+        String text = all.isEmpty()
                 ? "Nenhum provedor guardado ainda. Importa uma lista pelo link acima e ela fica salva pra atualizar sozinha (1x/dia ao abrir)."
                 : all.size() + (all.size() == 1 ? " provedor guardado" : " provedores guardados")
-                        + " (" + on + " ligado(s)) pra atualização automática (1x/dia ao abrir). Última checagem: " + when + ".");
+                        + " (" + on + " ligado(s)) pra atualização automática (1x/dia ao abrir). Última checagem: " + when + ".";
+        if (!text.equals(String.valueOf(savedListsStatus.getText())))
+            savedListsStatus.setText(text);
         if (refreshListsBtn != null) {
-            refreshListsBtn.setEnabled(on > 0 && !refreshingLists);
-            refreshListsBtn.setText(refreshingLists ? "Atualizando listas…" : "↻ Atualizar listas salvas");
+            boolean busy = activeSyncJob != null;
+            refreshListsBtn.setEnabled(on > 0 && !busy);
+            String label = busy ? "Atualizando listas…" : "↻ Atualizar listas salvas";
+            if (!label.equals(String.valueOf(refreshListsBtn.getText())))
+                refreshListsBtn.setText(label);
         }
+    }
+    void updateSavedListsUi() {
+        if (savedListsStatus == null) return;
+        java.util.List<Provider> all = loadProviders();
+        updateSavedListsStatusText(all);
         if (providersBox == null) return;
+        // Assinatura igual = nada estrutural mudou: NÃO reconstrói os
+        // cards (era isso que fazia a página pular/resetar o scroll a
+        // cada checkbox e a cada progresso).
+        String sig = providersSignature(all);
+        if (sig.equals(providersUiSig)
+                && providersBox.getChildCount() == all.size()) return;
+        providersUiSig = sig;
+        final int scrollY = insertScroll == null ? 0 : insertScroll.getScrollY();
         providersBox.removeAllViews();
+        providerUpdateBtns.clear();
         for (Provider pr : all) {
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
-            card.setBackground(rounded(SURFACE, CORNER_DP));
-            card.setPadding(dp(14), dp(10), dp(14), dp(12));
-            TextView t = tv(pr.name, 17, TEXT);
+            GradientDrawable cardBg2 = rounded(SURFACE2, CORNER_DP);
+            cardBg2.setStroke(dp(1), BORDER);
+            card.setBackground(cardBg2);
+            card.setPadding(dp(14), dp(12), dp(14), dp(12));
+            LinearLayout topRow = new LinearLayout(this);
+            topRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView dot = tv("●", 12, pr.enabled ? OK : TEXT3);
+            dot.setPadding(0, 0, dp(8), 0);
+            topRow.addView(dot);
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            TextView t = tv(pr.name, 16, TEXT);
             t.setTypeface(null, Typeface.BOLD);
-            card.addView(t);
+            t.setPadding(0, 0, 0, 0);
+            t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(t);
             String upd = pr.updatedAt == 0 ? "nunca atualizada"
-                    : "atualizada " + new java.text.SimpleDateFormat("dd/MM HH:mm", Locale.ROOT)
+                    : "atualizada em " + new java.text.SimpleDateFormat("dd/MM HH:mm", Locale.ROOT)
                             .format(new java.util.Date(pr.updatedAt));
-            card.addView(tv(("github".equals(pr.kind) ? "GitHub · " : "") + maskUrl(pr.url) + "\n" + upd, 13, MUTED));
-            CheckBox en = new CheckBox(this);
-            en.setText("Atualizar automaticamente");
-            en.setTextColor(TEXT); en.setTextSize(15);
+            TextView meta = tv(("github".equals(pr.kind) ? "GitHub · " : "")
+                    + upd + "\n" + maskUrl(pr.url), 12.5f, TEXT3);
+            meta.setPadding(0, dp(2), 0, 0);
+            meta.setMaxLines(2); meta.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(meta);
+            topRow.addView(col, lpW(0, -2, 1));
+            Switch en = new Switch(this);
+            styleSwitch(en);
+            en.setContentDescription("Atualizar automaticamente: " + pr.name);
             en.setChecked(pr.enabled);
             en.setOnCheckedChangeListener((v, checked) -> {
                 java.util.List<Provider> cur = loadProviders();
@@ -4144,13 +5402,18 @@ public class MainActivity extends Activity {
                 saveProviders(cur);
                 log("Provedores: '" + pr.name + "' " + (checked ? "LIGADO" : "desligado")
                         + " pra atualização automática");
-                updateSavedListsUi();
+                // Em lugar: só o texto de contagem muda; cards e scroll ficam.
+                providersUiSig = providersSignature(cur);
+                updateSavedListsStatusText(cur);
+                dot.setTextColor(checked ? OK : TEXT3);
             });
-            card.addView(en, lpM(-1, -2, 4));
+            topRow.addView(en);
+            card.addView(topRow);
             LinearLayout row = new LinearLayout(this);
             Button up = btn("Atualizar", false);
-            up.setEnabled(!refreshingLists);
+            up.setEnabled(activeSyncJob == null);
             up.setOnClickListener(v -> refreshSavedLists(true, pr.url));
+            providerUpdateBtns.add(up);
             Button rn = btn("Renomear", false);
             rn.setOnClickListener(v -> {
                 EditText in = et("Nome do provedor");
@@ -4177,12 +5440,18 @@ public class MainActivity extends Activity {
                         saveProviders(cur); updateSavedListsUi();
                         log("Provedores: '" + pr.name + "' removido (canais mantidos)");
                     }).setNegativeButton("Cancelar", null).show());
-            row.addView(up, lpW(0, -2, 1));
-            row.addView(rn, lpW(0, -2, 1));
-            row.addView(rm, lpW(0, -2, 1));
-            card.addView(row, lpM(-1, -2, 6));
-            providersBox.addView(card, lpM(-1, -2, 8));
+            for (Button b : new Button[]{up, rn, rm})
+                b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13);
+            row.addView(up, lpW(0, dp(42), 1));
+            LinearLayout.LayoutParams rnLp = lpW(0, dp(42), 1); rnLp.leftMargin = dp(8);
+            row.addView(rn, rnLp);
+            LinearLayout.LayoutParams rmLp = lpW(0, dp(42), 1); rmLp.leftMargin = dp(8);
+            row.addView(rm, rmLp);
+            card.addView(row, lpM(-1, -2, 10));
+            providersBox.addView(card, lpM(-1, -2, 10));
         }
+        if (insertScroll != null && scrollY > 0)
+            insertScroll.post(() -> insertScroll.scrollTo(0, scrollY));
     }
     // v3.21: atualização de listas roda com serviço em primeiro plano
     // (notificação de progresso + wake lock) — sair do app não para mais
@@ -4211,80 +5480,148 @@ public class MainActivity extends Activity {
     }
     void refreshSavedLists(boolean manual) { refreshSavedLists(manual, null); }
     void refreshSavedLists(boolean manual, String onlyUrl) {
+        if (syncBusyGuard(manual)) return;
         java.util.List<Provider> targets = new ArrayList<>();
         for (Provider pr : loadProviders())
             if (onlyUrl != null ? pr.url.equals(onlyUrl) : pr.enabled) targets.add(pr);
-        java.util.List<String> urls = new ArrayList<>();
-        for (Provider pr : targets) urls.add(pr.url);
-        if (urls.isEmpty()) {
+        if (targets.isEmpty()) {
             if (manual) toast("Nenhuma lista por link guardada ainda");
             updateSavedListsUi(); return;
         }
-        if (refreshingLists) { if (manual) toast("Já estou atualizando as listas…"); return; }
-        refreshingLists = true; importCancelled = false;
-        startListSync("Atualizando listas salvas");
-        updateSavedListsUi();
-        if (manual) setInsertStatus("Atualizando " + urls.size() + " lista(s) salva(s)…", MUTED);
-        log("Listas salvas: atualizando " + urls.size() + " lista(s)" + (manual ? " (manual)" : " (automático)"));
-        new Thread(() -> {
-            long novosTotal = 0, parsedTotal = 0; int ok = 0, fail = 0;
-            int provIdx = 0;
-            for (Provider target : targets) {
-                provIdx++;
-                ListSyncService.progress("Lista " + provIdx + "/" + targets.size()
-                        + ": " + target.name + "…");
-                String url = target.url;
-                if ("github".equals(target.kind)) {
-                    try {
-                        long[] res = refreshGithubProvider(target);
-                        ok++; parsedTotal += res[0]; novosTotal += res[1];
-                    } catch (Exception e) {
-                        fail++;
-                        log("GitHub: ERRO em " + maskUrl(url) + ": " + humanError(e));
-                    }
-                    continue;
+        String label = onlyUrl != null
+                ? "Atualizando " + targets.get(0).name
+                : "Atualizando listas salvas";
+        SyncJob job = newSyncJob("refresh", label, manual, targets);
+        // refresh sempre soma/dedupe, sem filtro de nomes e sem substituir
+        SyncJob use = tryAcquireSync(job);
+        if (use == null) { syncBusyGuard(manual); return; }
+        if (manual) setInsertStatus("Atualizando " + use.queue.length()
+                + " lista(s) salva(s)… pode sair do app, continua em segundo plano.", MUTED);
+        log("Listas salvas: atualizando " + use.queue.length() + " lista(s)"
+                + (manual ? " (manual)" : " (automático)")
+                + (use.resumedCount > 0 ? " — retomada do índice " + use.index
+                        + ", checkpoint " + use.checkpointRead + " canais" : ""));
+        dispatchSyncJob(use);
+    }
+
+    void resetSyncCheckpoint(SyncJob job) {
+        job.checkpointRead = 0; job.checkpointParsed = 0; job.checkpointNovos = 0;
+        job.checkpointExistentes = 0; job.checkpointFiltered = 0;
+        job.currentFile = "";
+    }
+
+    void runRefreshJob(SyncJob job) {
+        java.util.List<Provider> targets = job.queueProviders();
+        // fileShas/nome atuais vêm dos provedores salvos (fila é foto)
+        for (Provider t : targets)
+            for (Provider saved : loadProviders())
+                if (saved.url.equals(t.url)) {
+                    t.fileShas = saved.fileShas; t.name = saved.name; t.kind = saved.kind;
                 }
-                // sempre somando/dedupe, sem filtro de nomes e sem substituir
-                ImportSession session = new ImportSession(false, null);
-                try {
-                    ParseResult r = downloadParse(url, session);
-                    if (r.hlsStream && r.extinf == 0 && session.parsed == 0) {
-                        session.onChannel(new Ch(guessName(url, 1), "Direto", url));
-                    }
-                    session.finish();
-                    ok++; novosTotal += session.novos; parsedTotal += session.parsed;
-                    java.util.List<Provider> cur = loadProviders();
-                    for (Provider x : cur) if (x.url.equals(url))
-                        x.updatedAt = System.currentTimeMillis();
-                    saveProviders(cur);
-                    log("Listas salvas: " + maskUrl(url) + " — " + session.parsed
-                            + " canais lidos, " + session.novos + " novos, "
-                            + session.existentes + " já existiam");
-                } catch (Exception e) {
-                    try { session.finish(); } catch (Exception ignored) {}
-                    fail++;
-                    log("Listas salvas: ERRO em " + maskUrl(url) + ": " + humanError(e)
-                            + (session.parsed > 0 ? " (parcial de " + session.parsed + " mantido)" : ""));
-                }
+        boolean single = targets.size() == 1;
+        for (int i = job.index; i < targets.size(); i++) {
+            Provider target = targets.get(i);
+            job.index = i;
+            job.currentName = target.name;
+            job.status = buildSyncStatus(job, null) + "…";
+            persistSyncJob(job);
+            ListSyncService.progress(job.status);
+            if (job.manual) {
+                final String st = job.status;
+                runOnUiThread(() -> setInsertStatus(st, MUTED));
             }
-            prefs.edit().putLong("savedListsCheckedAt", System.currentTimeMillis()).apply();
-            final long novosF = novosTotal, parsedF = parsedTotal;
-            final int okF = ok, failF = fail;
-            log("Listas salvas: atualização terminou — " + okF + " ok, " + failF
-                    + " com erro, " + parsedF + " canais lidos, " + novosF + " novos");
-            stopListSync();
-            runOnUiThread(() -> {
-                refreshingLists = false;
-                groupBarSignature = ""; invalidateCounts(); refresh(); refreshHomeRows(true);
-                updateSavedListsUi();
-                if (manual || novosF > 0) {
-                    setInsertStatus("✅ Listas atualizadas: " + novosF + " canal(is) novo(s) de "
-                            + parsedF + " lidos" + (failF > 0 ? "; " + failF + " lista(s) com erro (ver Logs)" : "")
-                            + ". Favoritos mantidos.", failF > 0 ? WARN : OK);
-                    if (novosF > 0) toast(novosF + " canal(is) novo(s) nas listas");
+            if (importCancelled) { job.outcome = "cancelado"; break; }
+            ImportSession session = null;
+            try {
+                if ("github".equals(target.kind)) {
+                    refreshGithubProvider(target, job);
+                } else {
+                    session = makeImportSession(job);
+                    ParseResult r = downloadParse(target.url, session, job.checkpointRead);
+                    if (r.hlsStream && r.extinf == 0 && session.parsed == 0)
+                        session.onChannel(new Ch(guessName(target.url, 1), "Direto", target.url));
+                    session.finish();
+                    job.doneParsed += session.parsed;
+                    job.doneNovos += session.novos;
+                    log("Listas salvas: " + maskUrl(target.url) + " — " + session.parsed
+                            + " canais lidos, " + session.novos + " novos, "
+                            + session.existentes + " já existiam"
+                            + (r.skippedCheckpoint > 0
+                                ? " (" + r.skippedCheckpoint + " pulados do checkpoint)" : ""));
                 }
-            });
-        }).start();
+                java.util.List<Provider> cur = loadProviders();
+                for (Provider x : cur) if (x.url.equals(target.url))
+                    x.updatedAt = System.currentTimeMillis();
+                saveProviders(cur);
+                job.doneOk++;
+                resetSyncCheckpoint(job);
+                job.index = i + 1;
+                job.currentName = "";
+                persistSyncJob(job);
+                log("Sincronização: provedor " + (i + 1) + "/" + targets.size()
+                        + " concluído (" + target.name + ")");
+            } catch (ImportCancelled e) {
+                if (session != null) try { session.finish(); } catch (Exception ignored) {}
+                job.outcome = "cancelado";
+                log("Listas salvas: cancelado pelo usuário em " + target.name
+                        + "; parcial mantido");
+                break;
+            } catch (Exception e) {
+                if (session != null) {
+                    try { session.finish(); } catch (Exception ignored) {}
+                }
+                job.doneFail++;
+                log("Listas salvas: ERRO em " + target.name + " (" + maskUrl(target.url)
+                        + "): " + humanError(e)
+                        + (job.checkpointParsed > 0
+                            ? " (parcial de " + job.checkpointParsed + " mantido)" : ""));
+                if (single) {
+                    // Um provedor só: pausa com checkpoint pra retomada
+                    // manual do ponto exato, sem voltar pro começo.
+                    job.outcome = "erro";
+                    final String msg = "Não consegui atualizar " + target.name
+                            + "\nMotivo: " + humanError(e)
+                            + "\nCheckpoint de " + job.checkpointRead
+                            + " canais lidos guardado — toca em Atualizar de novo "
+                            + "pra retomar de onde parou.";
+                    runOnUiThread(() -> setInsertStatus(msg, ERR));
+                    break;
+                }
+                // Fila com vários: um provedor quebrado não trava os
+                // outros; o parcial dele fica e o checkpoint dele é
+                // descartado com registro (próxima atualização relê ele,
+                // dedupe protege).
+                if (session != null) {
+                    job.doneParsed += session.parsed;
+                    job.doneNovos += session.novos;
+                }
+                resetSyncCheckpoint(job);
+                job.index = i + 1;
+                job.currentName = "";
+                persistSyncJob(job);
+            }
+        }
+        if (job.outcome == null) job.outcome = "ok";
+        if ("ok".equals(job.outcome))
+            prefs.edit().putLong("savedListsCheckedAt", System.currentTimeMillis()).apply();
+        final long novosF = job.doneNovos, parsedF = job.doneParsed;
+        final int okF = job.doneOk, failF = job.doneFail;
+        final String outcome = job.outcome;
+        log("Listas salvas: atualização " + outcome + " — " + okF + " ok, " + failF
+                + " com erro, " + parsedF + " canais lidos, " + novosF + " novos");
+        runOnUiThread(() -> {
+            groupBarSignature = ""; invalidateCounts(); refresh(); refreshHomeRows(true);
+            updateSavedListsUi();
+            if ("ok".equals(outcome) && (job.manual || novosF > 0)) {
+                setInsertStatus("✅ Listas atualizadas: " + novosF + " canal(is) novo(s) de "
+                        + parsedF + " lidos" + (failF > 0 ? "; " + failF + " lista(s) com erro (ver Logs)" : "")
+                        + ". Favoritos mantidos.", failF > 0 ? WARN : OK);
+                if (novosF > 0 && appForeground) toast(novosF + " canal(is) novo(s) nas listas");
+            } else if ("cancelado".equals(outcome)) {
+                setInsertStatus("⏹ Atualização cancelada, parcial mantido ("
+                        + parsedF + " canais lidos, " + novosF + " novos).", WARN);
+            }
+        });
     }
 
 
@@ -4293,6 +5630,7 @@ public class MainActivity extends Activity {
     // GitHub lista .m3u/.m3u8; sha de cada arquivo decide o que baixar
     // de novo. Nenhum repositório embutido ou indicado.
     void connectGithub(String raw) {
+        if (syncBusyGuard(true)) return;
         if (raw == null || raw.isEmpty()) { toast("Cola o link do GitHub primeiro"); return; }
         String url = raw;
         if (!url.toLowerCase().startsWith("http")) url = "https://" + url;
@@ -4361,7 +5699,7 @@ public class MainActivity extends Activity {
         return b.toString();
     }
     // devolve {canaisLidos, novos}
-    long[] refreshGithubProvider(Provider pr) throws Exception {
+    long[] refreshGithubProvider(Provider pr, SyncJob job) throws Exception {
         String[] g = parseGithubUrl(pr.url);
         String owner = g[0], repo = g[1], ref = g[2], path = g[3];
         boolean isFile = "file".equals(g[4]);
@@ -4396,25 +5734,49 @@ public class MainActivity extends Activity {
         log("GitHub: " + owner + "/" + repo + "@" + ref + " — " + files.size() + " arquivo(s) de lista");
         long parsed = 0, novos = 0; int changed = 0, same = 0;
         for (String[] f : files) {
+            if (importCancelled) throw new ImportCancelled();
             if (!f[1].isEmpty() && f[1].equals(pr.fileShas.optString(f[0], ""))) {
                 same++; log("GitHub: " + f[0] + " sem mudança (sha igual), pulando");
                 continue;
             }
+            if (job != null && !f[0].equals(job.currentFile)) {
+                job.currentFile = f[0];
+                job.checkpointRead = 0; job.checkpointParsed = 0; job.checkpointNovos = 0;
+                job.checkpointExistentes = 0; job.checkpointFiltered = 0;
+                persistSyncJob(job);
+            }
             String raw = "https://raw.githubusercontent.com/" + owner + "/" + repo
                     + "/" + ref + "/" + encPath(f[0]);
-            ImportSession session = new ImportSession(false, null);
+            ImportSession session = makeImportSession(job);
             try {
-                ParseResult r = downloadParse(raw, session);
+                ParseResult r = downloadParse(raw, session,
+                        job == null ? 0 : job.checkpointRead);
                 if (r.hlsStream && r.extinf == 0 && session.parsed == 0)
                     session.onChannel(new Ch(guessName(raw, 1), "Direto", raw));
                 session.finish();
                 parsed += session.parsed; novos += session.novos; changed++;
+                if (job != null) {
+                    job.doneParsed += session.parsed;
+                    job.doneNovos += session.novos;
+                    resetSyncCheckpoint(job);
+                    persistSyncJob(job);
+                }
                 pr.fileShas.put(f[0], f[1]);
+                // Sha salvo já neste arquivo: se o processo morrer no
+                // próximo, este não baixa de novo.
+                java.util.List<Provider> curSha = loadProviders();
+                for (Provider x : curSha) if (x.url.equals(pr.url)) x.fileShas = pr.fileShas;
+                saveProviders(curSha);
                 log("GitHub: " + f[0] + " atualizado — " + session.parsed + " canais lidos, "
-                        + session.novos + " novos");
+                        + session.novos + " novos"
+                        + (r.skippedCheckpoint > 0
+                            ? " (" + r.skippedCheckpoint + " pulados do checkpoint)" : ""));
             } catch (Exception e) {
                 try { session.finish(); } catch (Exception ignored) {}
-                log("GitHub: ERRO em " + f[0] + ": " + humanError(e));
+                log("GitHub: ERRO em " + f[0] + ": " + humanError(e)
+                        + " (checkpoint de " + (job == null ? 0 : job.checkpointRead)
+                        + " canais guardado pra retomada)");
+                throw e;
             }
         }
         // persiste shas + data no provedor guardado
@@ -4539,6 +5901,9 @@ public class MainActivity extends Activity {
     }
 
     void importFromUrl(String u) {
+        if (syncBusyGuard(true)) return;
+        importCancelled = false; // sem job ativo, cancelamento antigo não vale
+        syncUserMovedAway = false;
         if (u.isEmpty()) { setInsertStatus("Cola um link primeiro ", WARN); return; }
         if (!ensureNameFilterReady()) return;
         if (u.contains("#EXTINF") || u.startsWith("#EXTM3U")) {
@@ -4559,63 +5924,82 @@ public class MainActivity extends Activity {
                 if (host != null) name = host;
             } catch (Exception e) {}
             log("Importar: link de canal único detectado: " + maskUrl(u));
-            ImportSession session = newImportSession();
+            ImportSession session = makeImportSession(null);
+            consumeReplaceModeUi();
             ParseResult r = new ParseResult(); r.urls = 1; r.parsed = 1;
             try { session.onChannel(new Ch(name, "Direto", u)); } catch (IOException e) {}
             session.finish();
-            finishImport(r, session, "", "canal direto", false);
+            finishImport(r, session, "", "canal direto", false, null);
             return;
         }
         if (u.toLowerCase().contains("get.php") && !u.toLowerCase().contains("type=")) {
             u += (u.contains("?") ? "&" : "?") + "type=m3u_plus";
             log("Importar: link Xtream sem type, acrescentei type=m3u_plus");
         }
-        final String url = u;
-        startListSync("Importando lista por link");
-        setBusy(true, "Baixando a lista… isso pode demorar numa internet lenta. Pode sair do app, continua em segundo plano.");
-        log("Importar: baixando " + maskUrl(url));
-        final ImportSession session = newImportSession();
-        new Thread(() -> {
-            try {
-                ParseResult r = downloadParse(url, session);
-                logParse("download", r, r.firstContent);
-                if (r.hlsStream && r.extinf == 0 && session.parsed == 0) {
-                    log("Importar: .m3u8 é stream HLS único (variantes=" + r.hlsVariants
-                            + ", segmentos=" + r.hlsSegments + "), não lista — vira 1 canal");
-                    session.onChannel(new Ch(guessName(url, 1), "Direto", url));
-                    r.parsed = 1;
-                } else if (url.toLowerCase().split("\\?")[0].endsWith(".m3u8")) {
-                    log("Importar: .m3u8 é lista de canais (" + session.parsed + " canais)");
-                }
-                session.finish();
-                final ParseResult fr = r;
-                if (session.parsed > 0) rememberSavedList(url);
-                stopListSync();
-                runOnUiThread(() -> { setBusy(false, null); finishImport(fr, session, fr.firstContent, "link", false); });
-            } catch (ImportCancelled e) {
-                session.finish();
-                log("Importar: cancelado pelo usuário; parcial mantido (" + session.parsed + " canais lidos)");
-                stopListSync();
-                runOnUiThread(() -> { setBusy(false, null); finishImport(new ParseResult(), session, "", "link", true); });
-            } catch (Exception e) {
-                session.finish();
-                session.logFilterSummary("link (erro)");
-                stopListSync();
-                log("Importar: ERRO no download: " + e.getClass().getSimpleName() + ": " + e.getMessage()
-                        + (session.parsed > 0 ? " (parcial de " + session.parsed + " canais mantido)" : ""));
-                runOnUiThread(() -> {
-                    setBusy(false, null);
-                    refresh();
-                    setInsertStatus("Não consegui baixar a lista inteira \nMotivo: " + humanError(e)
-                            + (session.parsed > 0 ? "\n✅ " + session.novos + " canais novos já ficaram salvos." : "")
-                            + "\n\nConfere se o link está completo e se a internet tá de pé. "
-                            + "Detalhes na aba Logs.", ERR);
-                });
+        Provider pr = new Provider();
+        pr.url = u; pr.name = providerName(u, 1); pr.kind = "url";
+        SyncJob job = newSyncJob("link", "Importando lista por link", true,
+                java.util.Collections.singletonList(pr));
+        captureImportOptions(job);
+        SyncJob use = tryAcquireSync(job);
+        if (use == null) { syncBusyGuard(true); return; }
+        setInsertStatus("Baixando a lista… isso pode demorar numa internet lenta. "
+                + "Pode sair do app, continua em segundo plano.", MUTED);
+        log("Importar: baixando " + maskUrl(u)
+                + (use.checkpointRead > 0 ? " (retomada: pulando " + use.checkpointRead
+                        + " canais já importados)" : ""));
+        dispatchSyncJob(use);
+    }
+
+    void runLinkJob(SyncJob job) {
+        String url = job.queueProviders().get(0).url;
+        ImportSession session = makeImportSession(job);
+        try {
+            if (job.index >= 1) { // morreu depois de concluir, antes de limpar o job
+                runOnUiThread(() -> finishImport(new ParseResult(), session, "", "link", false, job));
+                return;
             }
-        }).start();
+            ParseResult r = downloadParse(url, session, job.checkpointRead);
+            logParse("download", r, r.firstContent);
+            if (r.hlsStream && r.extinf == 0 && session.parsed == 0) {
+                log("Importar: .m3u8 é stream HLS único (variantes=" + r.hlsVariants
+                        + ", segmentos=" + r.hlsSegments + "), não lista — vira 1 canal");
+                session.onChannel(new Ch(guessName(url, 1), "Direto", url));
+                r.parsed = 1;
+            } else if (url.toLowerCase().split("\\?")[0].endsWith(".m3u8")) {
+                log("Importar: .m3u8 é lista de canais (" + session.parsed + " canais)");
+            }
+            session.finish();
+            job.index = 1;
+            persistSyncJob(job);
+            if (session.parsed > 0) rememberSavedList(url);
+            final ParseResult fr = r;
+            runOnUiThread(() -> finishImport(fr, session, fr.firstContent, "link", false, job));
+        } catch (ImportCancelled e) {
+            session.finish();
+            job.outcome = "cancelado";
+            log("Importar: cancelado pelo usuário; parcial mantido (" + session.parsed + " canais lidos)");
+            runOnUiThread(() -> finishImport(new ParseResult(), session, "", "link", true, job));
+        } catch (Exception e) {
+            session.finish();
+            session.logFilterSummary("link (erro)");
+            job.outcome = "erro";
+            log("Importar: ERRO no download: " + e.getClass().getSimpleName() + ": " + e.getMessage()
+                    + (session.parsed > 0 ? " (parcial de " + session.parsed + " canais mantido)" : ""));
+            runOnUiThread(() -> {
+                refresh();
+                setInsertStatus("Não consegui baixar a lista inteira \nMotivo: " + humanError(e)
+                        + (session.parsed > 0 ? "\n✅ " + session.novos + " canais novos já ficaram salvos." : "")
+                        + "\nCheckpoint de " + job.checkpointRead + " canais guardado: "
+                        + "toca em Carregar lista do link de novo pra retomar de onde parou."
+                        + "\n\nConfere se o link está completo e se a internet tá de pé. "
+                        + "Detalhes em Ajustes → Logs.", ERR);
+            });
+        }
     }
 
     void importFromPaste(String text) {
+        if (syncBusyGuard(true)) return;
         String t = text == null ? "" : text.trim();
         if (t.isEmpty()) { setInsertStatus("Cola o conteúdo da lista primeiro ", WARN); return; }
         if (!ensureNameFilterReady()) return;
@@ -4628,32 +6012,89 @@ public class MainActivity extends Activity {
     }
 
     void importTextAsync(String text, String source) {
-        setBusy(true, "Lendo a lista…");
+        if (syncBusyGuard(true)) return;
+        SyncJob job = newSyncJob("texto", "Importando " + source, true, null);
+        captureImportOptions(job);
+        job.payloadKind = "textfile";
+        job.payload = new File(getFilesDir(), "sync-pending.m3u").getAbsolutePath();
+        job.payloadSource = source;
+        job.payloadReady = false;
+        SyncJob use = tryAcquireSync(job);
+        if (use == null) { syncBusyGuard(true); return; }
+        setInsertStatus("Lendo a lista… pode sair do app, continua em segundo plano.", MUTED);
         log("Importar: lendo " + source + " (" + text.length() + " caracteres)");
-        final ImportSession session = newImportSession();
-        new Thread(() -> {
-            try {
-                ParseResult r = parseReader(new BufferedReader(new StringReader(text)), null, session);
-                logParse(source, r, text);
-                session.finish();
-                runOnUiThread(() -> { setBusy(false, null); finishImport(r, session, text, source, false); });
-            } catch (ImportCancelled e) {
-                session.finish();
-                runOnUiThread(() -> { setBusy(false, null); finishImport(new ParseResult(), session, "", source, true); });
-            } catch (Exception e) {
-                session.finish();
-                session.logFilterSummary(source + " (erro)");
-                log("Importar: ERRO " + e);
-                runOnUiThread(() -> { setBusy(false, null); refresh();
-                    setInsertStatus("Não consegui ler o conteúdo Motivo: " + e.getMessage(), ERR); });
-            }
-        }).start();
+        startSyncWorker(use, () -> runTextJob(use, text));
     }
 
-    ParseResult parseZip(InputStream rawIn, String label, ImportSession session) throws IOException {
+    void runTextJob(SyncJob job, String textIn) {
+        String source = job.payloadSource.isEmpty() ? "conteúdo colado" : job.payloadSource;
+        ImportSession session = null;
+        try {
+            String text = textIn;
+            if (text == null) {
+                // Retomada depois da morte do processo: conteúdo guardado
+                // em arquivo antes do parse começar.
+                text = readAll(new FileInputStream(job.payload), Integer.MAX_VALUE);
+                log("Importar: retomando " + source + " do conteúdo guardado ("
+                        + text.length() + " caracteres, checkpoint "
+                        + job.checkpointRead + " canais)");
+            } else if (!job.payloadReady) {
+                try {
+                    File tmp = new File(job.payload + ".tmp");
+                    try (OutputStream out = new BufferedOutputStream(
+                            new FileOutputStream(tmp), 65536)) {
+                        out.write(text.getBytes("UTF-8"));
+                    }
+                    if (!tmp.renameTo(new File(job.payload)))
+                        throw new IOException("não consegui guardar o conteúdo pra retomada");
+                    job.payloadReady = true;
+                    persistSyncJob(job);
+                } catch (Exception e) {
+                    // Sem payload, morte do processo vira aviso de
+                    // interrupção (nunca parse de arquivo truncado).
+                    log("Importar: não guardei o conteúdo pra retomada (" + e
+                            + "); importação segue normal");
+                }
+            }
+            session = makeImportSession(job);
+            if (job.index >= 1) {
+                final ImportSession fs = session;
+                runOnUiThread(() -> finishImport(new ParseResult(), fs, "", source, false, job));
+                return;
+            }
+            final String ftext = text;
+            final ImportSession fs2 = session;
+            ParseResult r = parseReader(new BufferedReader(new StringReader(ftext)),
+                    (bytes, lines, chs) -> updateSyncProgress(job, fs2, ""),
+                    session, job.checkpointRead);
+            logParse(source, r, ftext);
+            session.finish();
+            job.index = 1;
+            persistSyncJob(job);
+            runOnUiThread(() -> finishImport(r, fs2, ftext, source, false, job));
+        } catch (ImportCancelled e) {
+            if (session != null) session.finish();
+            job.outcome = "cancelado";
+            final ImportSession fs = session;
+            runOnUiThread(() -> finishImport(new ParseResult(), fs, "", source, true, job));
+        } catch (Exception e) {
+            if (session != null) {
+                session.finish();
+                session.logFilterSummary(source + " (erro)");
+            }
+            job.outcome = "erro";
+            log("Importar: ERRO " + e);
+            runOnUiThread(() -> { refresh();
+                setInsertStatus("Não consegui ler o conteúdo Motivo: " + e.getMessage(), ERR); });
+        }
+    }
+
+    ParseResult parseZip(InputStream rawIn, String label, ImportSession session,
+                         long skipRead) throws IOException {
         ParseResult total = new ParseResult();
         ZipInputStream zin = new ZipInputStream(new BufferedInputStream(rawIn, 65536));
         ZipEntry e; int files = 0, ignored = 0;
+        long skipRemaining = skipRead;
         while ((e = zin.getNextEntry()) != null) {
             if (importCancelled) throw new ImportCancelled();
             String en = e.getName();
@@ -4665,16 +6106,26 @@ public class MainActivity extends Activity {
                 continue;
             }
             files++;
-            runOnUiThread(() -> setInsertStatus(label + "… lendo " + en + " ", MUTED));
+            if (session.job != null) {
+                // Em refresh/GitHub, currentFile é o arquivo do provedor
+                // (chave do checkpoint); entrada do ZIP só vira status
+                // em importação direta de link/arquivo.
+                if (!"refresh".equals(session.job.type))
+                    session.job.currentFile = en;
+                updateSyncProgress(session.job, session, label + ": " + en);
+            }
             CountingInputStream cin = new CountingInputStream(zin);
             BufferedReader br = new BufferedReader(
                     new InputStreamReader(cin, Charset.forName("UTF-8")), 65536);
-            long beforeParsed = session.parsed, beforeNovos = session.novos;
+            long beforeNovos = session.novos;
+            final long skipThis = skipRemaining;
             ParseResult r = parseReader(br, (bytes, lines, chs) -> {
                 long mb = cin.count / (1024 * 1024);
-                runOnUiThread(() -> setInsertStatus(label + "… " + en + "\n"
-                        + mb + " MB lidos, " + session.read + " canais lidos, " + session.parsed + " importados ", MUTED));
-            }, session);
+                if (session.job != null)
+                    updateSyncProgress(session.job, session, mb + " MB lidos");
+            }, session, skipThis);
+            skipRemaining -= r.skippedCheckpoint;
+            total.skippedCheckpoint += r.skippedCheckpoint;
             r.bytes = cin.count;
             if (r.hlsStream && r.extinf == 0) {
                 log("ZIP: " + en + " é stream HLS único (sem endereço tocável no arquivo), pulado");
@@ -4702,6 +6153,8 @@ public class MainActivity extends Activity {
     void logParse(String source, ParseResult r, String text) {
         log("Parse (" + source + "): linhas=" + r.lines + " EXTINF=" + r.extinf
                 + " urls=" + r.urls + " canais=" + r.parsed
+                + (r.skippedCheckpoint > 0
+                    ? " (inclui " + r.skippedCheckpoint + " pulados do checkpoint)" : "")
                 + " grupos=" + r.groups + " ignoradas=" + r.skipped + " duplicados=" + r.duplicates);
         if (r.parsed == 0) {
             log("Parse: NENHUM canal. Conteúdo parece: " + sniffKind(text)
@@ -4732,9 +6185,11 @@ public class MainActivity extends Activity {
         return m;
     }
 
-    ParseResult downloadParse(String urlStr, ImportSession session) throws Exception {
+    static final Pattern CHARSET_PAT = Pattern.compile("charset=([\\w-]+)");
+    ParseResult downloadParse(String urlStr, ImportSession session, long skipRead) throws Exception {
         String current = urlStr;
         for (int hop = 0; hop <= 8; hop++) {
+            if (importCancelled) throw new ImportCancelled();
             HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(20000);
@@ -4765,7 +6220,7 @@ public class MainActivity extends Activity {
             if ("gzip".equalsIgnoreCase(c.getContentEncoding())) in = new GZIPInputStream(in);
             String charset = "UTF-8";
             if (type != null) {
-                Matcher m = Pattern.compile("charset=([\\w-]+)").matcher(type);
+                Matcher m = CHARSET_PAT.matcher(type);
                 if (m.find()) charset = m.group(1);
             }
             Charset cs;
@@ -4776,9 +6231,9 @@ public class MainActivity extends Activity {
             ParseResult r;
             if (isZipMagic(magic)) {
                 log("Download: conteúdo é ZIP, lendo listas de dentro");
-                r = parseZip(pb, "Baixando ZIP", session);
+                r = parseZip(pb, "Baixando ZIP", session, skipRead);
             } else {
-                r = parseStream(pb, cs, "Baixando e lendo a lista", session);
+                r = parseStream(pb, cs, "Baixando e lendo a lista", session, skipRead);
             }
             c.disconnect();
             log("Download+parse em fluxo: " + r.bytes + " bytes, " + r.parsed + " canais");
@@ -4829,32 +6284,56 @@ public class MainActivity extends Activity {
     interface ProgressCb { void onProgress(long bytes, int lines, int channels); }
 
     ParseResult parseStream(InputStream rawIn, Charset cs, String label,
-                            ImportSession session) throws IOException {
+                            ImportSession session, long skipRead) throws IOException {
         CountingInputStream cin = new CountingInputStream(new BufferedInputStream(rawIn, 65536));
         BufferedReader br = new BufferedReader(new InputStreamReader(cin, cs), 65536);
         ParseResult r = parseReader(br, (bytes, lines, chs) -> {
             long mb = cin.count / (1024 * 1024);
-            ListSyncService.progress(mb + " MB lidos, " + session.parsed
-                    + " canais importados (" + session.novos + " novos)");
-            runOnUiThread(() -> setInsertStatus(label + "… " + mb + " MB lidos, "
-                    + session.read + " canais lidos, " + session.parsed + " importados ", MUTED));
-        }, session);
+            if (session.job != null) {
+                updateSyncProgress(session.job, session, mb + " MB lidos");
+            } else {
+                long now = System.currentTimeMillis();
+                if (now - lastProgressUiAt < 500) return;
+                lastProgressUiAt = now;
+                runOnUiThread(() -> setInsertStatus(label + "… " + mb + " MB lidos, "
+                        + session.read + " canais lidos, " + session.parsed + " importados ", MUTED));
+            }
+        }, session, skipRead);
         r.bytes = cin.count;
         br.close();
         return r;
     }
 
+    static boolean startsWithIgnoreCase(String l, String prefix) {
+        return l.regionMatches(true, 0, prefix, 0, prefix.length());
+    }
+    static boolean endsWithIgnoreCase(String l, int end, String suffix) {
+        return end >= suffix.length()
+                && l.regionMatches(true, end - suffix.length(), suffix, 0, suffix.length());
+    }
+
+    /**
+     * Parse em fluxo. skipRead = checkpoint da retomada: os primeiros
+     * skipRead canais são contados e pulados sem atributo/classificação/
+     * banco (já estão commitados) — retomar não reescreve o que entrou
+     * nem volta pro começo em silêncio; o download em si relê do início
+     * porque lista M3U não tem índice (Range em gzip/ZIP não é confiável
+     * nos provedores), mas o custo por canal pulado é só contar linhas.
+     */
     static ParseResult parseReader(BufferedReader br, ProgressCb cb,
-                                   ChannelSink sink) throws IOException {
+                                   ChannelSink sink, long skipRead) throws IOException {
         ParseResult r = new ParseResult();
         String name = null, grp = "Sem grupo", extGrp = null, lang = "", country = "", logo = "", tvgId = "";
         boolean pendingVariant = false, sawTargetDuration = false;
         Set<String> groups = new HashSet<>();
+        String lastGrpAdded = null;
         String raw;
         long lastProgress = 0;
+        long skipRemaining = skipRead;
         while ((raw = br.readLine()) != null) {
-            String l = raw.replace("\uFEFF", "").trim();
+            String l = raw.startsWith("\uFEFF") ? raw.substring(1).trim() : raw.trim();
             r.lines++;
+            if ((r.lines & 4095) == 0 && importCancelled) throw new ImportCancelled();
             if (cb != null && r.lines - lastProgress >= 20000) {
                 lastProgress = r.lines;
                 cb.onProgress(0, r.lines, r.parsed);
@@ -4862,40 +6341,47 @@ public class MainActivity extends Activity {
             if (l.isEmpty()) continue;
             if (r.firstContent.isEmpty())
                 r.firstContent = l.length() > 90 ? l.substring(0, 90) + "…" : l;
-            String low = l.toLowerCase();
-            if (low.startsWith("#extm3u")) {
+            if (startsWithIgnoreCase(l, "#EXTM3U")) {
                 String eu = attr(l, "url-tvg");
                 if (eu == null || eu.isEmpty()) eu = attr(l, "x-tvg-url");
                 if (eu == null || eu.isEmpty()) eu = attr(l, "tvg-url");
                 if (eu != null && !eu.isEmpty()) r.epgUrl = eu.trim();
-            } else if (low.startsWith("#extinf")) {
+            } else if (startsWithIgnoreCase(l, "#EXTINF")) {
                 r.extinf++;
-                grp = attr(l, "group-title");
+                if (skipRemaining > 0) {
+                    // Canal do checkpoint: sem ler atributo nenhum.
+                    name = "";
+                    grp = extGrp != null ? extGrp : "Sem grupo";
+                    lang = ""; country = ""; logo = ""; tvgId = "";
+                    continue;
+                }
+                Map<String, String> at = parseAttrs(l);
+                grp = at.get("group-title");
                 if (grp == null || grp.isEmpty()) grp = extGrp != null ? extGrp : "Sem grupo";
-                String lg = attr(l, "tvg-language");
-                lang = lg == null ? "" : lg;
-                String ct = attr(l, "tvg-country");
-                country = ct == null ? "" : ct;
-                String lg2 = attr(l, "tvg-logo");
-                logo = lg2 == null ? "" : lg2;
-                String ti = attr(l, "tvg-id");
-                tvgId = ti == null ? "" : ti;
+                lang = at.getOrDefault("tvg-language", "");
+                country = at.getOrDefault("tvg-country", "");
+                logo = at.getOrDefault("tvg-logo", "");
+                tvgId = at.getOrDefault("tvg-id", "");
                 name = extinfName(l);
-                if (name == null || name.isEmpty()) name = attr(l, "tvg-name");
+                if (name == null || name.isEmpty()) name = at.get("tvg-name");
                 if (name == null || name.isEmpty()) name = "Canal " + (r.parsed + 1);
-            } else if (low.startsWith("#extgrp:")) {
+            } else if (startsWithIgnoreCase(l, "#EXTGRP:")) {
                 extGrp = l.substring(8).trim();
                 if (extGrp.isEmpty()) extGrp = null;
-            } else if (low.startsWith("#ext-x-stream-inf")) {
+            } else if (startsWithIgnoreCase(l, "#EXT-X-STREAM-INF")) {
                 r.hlsVariants++; pendingVariant = true; continue;
-            } else if (low.startsWith("#ext-x-targetduration") || low.startsWith("#ext-x-media-sequence")) {
+            } else if (startsWithIgnoreCase(l, "#EXT-X-TARGETDURATION")
+                    || startsWithIgnoreCase(l, "#EXT-X-MEDIA-SEQUENCE")) {
                 sawTargetDuration = true; continue;
             } else if (l.startsWith("#")) {
                 continue;
             } else if (isUrl(l)) {
-                String pathOnly = l.split("\\?")[0].toLowerCase();
-                boolean segmentLike = pathOnly.endsWith(".ts") || pathOnly.endsWith(".m4s")
-                        || pathOnly.endsWith(".aac") || pathOnly.endsWith(".mp4");
+                int q = l.indexOf('?');
+                int pathEnd = q >= 0 ? q : l.length();
+                boolean segmentLike = endsWithIgnoreCase(l, pathEnd, ".ts")
+                        || endsWithIgnoreCase(l, pathEnd, ".m4s")
+                        || endsWithIgnoreCase(l, pathEnd, ".aac")
+                        || endsWithIgnoreCase(l, pathEnd, ".mp4");
                 if (pendingVariant || (name == null && segmentLike && sawTargetDuration)) {
                     if (segmentLike) r.hlsSegments++;
                     pendingVariant = false;
@@ -4903,15 +6389,24 @@ public class MainActivity extends Activity {
                 }
                 pendingVariant = false;
                 r.urls++;
-                String url = l.replace(" ", "%20");
+                if (skipRemaining > 0) {
+                    skipRemaining--;
+                    r.skippedCheckpoint++;
+                    r.parsed++;
+                    lang = ""; country = ""; logo = ""; tvgId = "";
+                    name = null;
+                    grp = extGrp != null ? extGrp : "Sem grupo";
+                    continue;
+                }
+                String url = l.indexOf(' ') >= 0 ? l.replace(" ", "%20") : l;
                 String n = name;
-                if (n == null) n = guessName(l, r.parsed + 1);
+                if (n == null || n.isEmpty()) n = guessName(l, r.parsed + 1);
                 Ch ch = new Ch(n, grp, url);
                 ch.lang = lang; ch.country = country; ch.logo = logo; ch.tvgId = tvgId;
                 int sinkResult = sink.onChannel(ch);
                 if (sinkResult == 0) r.duplicates++;
                 r.parsed++;
-                groups.add(grp);
+                if (!grp.equals(lastGrpAdded)) { groups.add(grp); lastGrpAdded = grp; }
                 lang = ""; country = ""; logo = ""; tvgId = "";
                 name = null;
                 grp = extGrp != null ? extGrp : "Sem grupo";
@@ -4926,12 +6421,68 @@ public class MainActivity extends Activity {
 
     static final Pattern URL_PAT = Pattern.compile(
             "(?i)^(https?|rtmps?|rtsp|udp|mms)://\\S+$|^\\S+\\.(m3u8|ts|mp4|mkv)(\\?\\S*)?$");
-    static boolean isUrl(String l) { return URL_PAT.matcher(l).matches(); }
+    static boolean isUrl(String l) {
+        // Caminho rápido sem regex: esquema conhecido e sem espaço.
+        if (l.indexOf(' ') < 0 && l.indexOf('\t') < 0) {
+            if (startsWithIgnoreCase(l, "http://") || startsWithIgnoreCase(l, "https://")
+                    || startsWithIgnoreCase(l, "rtsp://") || startsWithIgnoreCase(l, "rtmp://")
+                    || startsWithIgnoreCase(l, "rtmps://") || startsWithIgnoreCase(l, "udp://")
+                    || startsWithIgnoreCase(l, "mms://"))
+                return true;
+        }
+        return URL_PAT.matcher(l).matches();
+    }
 
-    // v3.21: padrões de atributo compilados uma vez só (antes eram
-    // 3 compilações por atributo, 5 atributos por canal)
+    /**
+     * Atributos do #EXTINF numa passada só (scanner manual), sem as 3
+     * regex por atributo × 5 atributos por canal de antes. Para na
+     * vírgula fora de aspas: atributo "dentro do nome do canal" não
+     * conta mais (antes a regex achava). Primeira ocorrência vence,
+     * igual à regex antiga.
+     */
+    static Map<String, String> parseAttrs(String line) {
+        Map<String, String> out = new HashMap<>();
+        int len = line.length(), i = 0;
+        while (i < len) {
+            while (i < len && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) i++;
+            if (i >= len || line.charAt(i) == ',') break;
+            int ks = i;
+            while (i < len) {
+                char c = line.charAt(i);
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9') || c == '-' || c == '_') i++;
+                else break;
+            }
+            if (i == ks) { i++; continue; }
+            String key = line.substring(ks, i).toLowerCase(Locale.ROOT);
+            while (i < len && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) i++;
+            if (i >= len || line.charAt(i) != '=') continue;
+            i++;
+            while (i < len && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) i++;
+            String value;
+            if (i < len && (line.charAt(i) == '"' || line.charAt(i) == '\'')) {
+                char quote = line.charAt(i++);
+                int vs = i;
+                while (i < len && line.charAt(i) != quote) i++;
+                value = line.substring(vs, i);
+                if (i < len) i++;
+            } else {
+                int vs = i;
+                while (i < len && line.charAt(i) != ' ' && line.charAt(i) != '\t'
+                        && line.charAt(i) != ',') i++;
+                value = line.substring(vs, i);
+            }
+            out.putIfAbsent(key, value.trim());
+        }
+        return out;
+    }
+
+    // Scanner manual de um atributo (cabeçalho #EXTM3U, 1x por lista),
+    // com fallback pras regex pré-compiladas se o formato for estranho.
     static final Map<String, Pattern[]> ATTR_PATS = new java.util.concurrent.ConcurrentHashMap<>();
     static String attr(String line, String key) {
+        String v = parseAttrs(line).get(key.toLowerCase(Locale.ROOT));
+        if (v != null) return v;
         Pattern[] pats = ATTR_PATS.computeIfAbsent(key, k -> new Pattern[]{
                 Pattern.compile("(?i)" + Pattern.quote(k) + "\\s*=\\s*\"([^\"]*)\""),
                 Pattern.compile("(?i)" + Pattern.quote(k) + "\\s*=\\s*'([^']*)'"),
@@ -4964,7 +6515,7 @@ public class MainActivity extends Activity {
     }
 
     void finishImport(ParseResult r, ImportSession session, String rawText,
-                      String source, boolean cancelled) {
+                      String source, boolean cancelled, SyncJob job) {
         totalChannels = dbCount("SELECT COUNT(*) FROM channels", null);
         session.logFilterSummary(source);
         if (session.parsed == 0 && session.nameFilter != null && session.read > 0) {
@@ -4972,7 +6523,7 @@ public class MainActivity extends Activity {
                     + session.nameFilter.label + " \n"
                     + session.nameFilter.notFoundCount() + " nomes sem match."
                     + (totalChannels == 0 ? "" : "\nTua biblioteca (" + totalChannels + " canais) foi mantida.")
-                    + "\nDetalhes na aba Logs.", ERR);
+                    + "\nDetalhes em Ajustes → Logs.", ERR);
             log("Importar: filtro de nomes barrou tudo via " + source + " (" + session.read
                     + " lidos, 0 importados); biblioteca mantida (" + totalChannels + ")");
             refresh();
@@ -4982,7 +6533,7 @@ public class MainActivity extends Activity {
             String kind = sniffKind(rawText);
             setInsertStatus("Nenhum canal encontrado \nO conteúdo parece: " + kind + "."
                     + (totalChannels == 0 ? "" : "\nTua lista anterior (" + totalChannels + " canais) foi mantida.")
-                    + "\nDetalhes na aba Logs — copia e manda pra Summy se travar.", ERR);
+                    + "\nDetalhes em Ajustes → Logs — copia e manda pra Summy se travar.", ERR);
             log("Importar: falhou, 0 canais via " + source + "; lista anterior mantida (" + totalChannels + ")");
             refresh();
             return;
@@ -4995,23 +6546,32 @@ public class MainActivity extends Activity {
             updateEpgUi();
             refreshEpg(false);
         }
-        group = "Todos"; favOnly = false; brOnly = false; signalOnly = false;
+        boolean canNavigate = appForeground && !syncUserMovedAway && navDest == 4
+                && (job == null || job.manual);
+        if (canNavigate) {
+            group = "Todos"; favOnly = false; brOnly = false; signalOnly = false;
+            syncChips();
+        }
         groupBarSignature = ""; invalidateCounts();
-        syncChips();
         refresh();
+        long visibleTotal = dbCount(
+                "SELECT COUNT(*) FROM channels WHERE COALESCE(is_adult,0)=0", null);
         setInsertStatus((cancelled ? "⏹ Importação cancelada, parcial mantido. " : "✅ ")
                 + (session.nameFilter != null
                     ? session.parsed + " importados de " + session.read + " lidos ("
                       + session.novos + " novos, " + session.existentes + " já existiam) • "
                       + session.nameFilter.notFoundCount() + " nomes sem match. "
                     : session.novos + " canais novos, " + session.existentes + " já existiam. ")
-                + "Total agora: " + totalChannels + " canais ", cancelled ? WARN : OK);
+                + "Total agora: " + visibleTotal + " canais ", cancelled ? WARN : OK);
         log("Importar: " + (cancelled ? "CANCELADO (parcial mantido)" : "SUCESSO")
                 + " via " + source + ": " + session.novos + " novos, " + session.existentes
-                + " já existiam, total=" + totalChannels);
+                + " já existiam, total=" + visibleTotal);
         logFilterCounts("importação");
-        toast(session.novos + " novos • total " + totalChannels + " canais ");
-        goNav(1);
+        if (appForeground)
+            toast(session.novos + " novos • total " + visibleTotal + " canais ");
+        if (canNavigate) goNav(typeGroupedCount(0) > 0 ? 1 : 2); // Guia se há ao vivo, senão Filmes
+        else log("Importar: fim sem trocar de aba (usuário minimizou ou "
+                + "trocou de aba durante a sincronização; resultado está em Ajustes)");
     }
 
     /** Migração única: playlist.m3u/prefs + favoritos + health.tsv -> SQLite. */
@@ -5068,51 +6628,67 @@ public class MainActivity extends Activity {
             prefs.edit().putBoolean("dbPlaylistMigrated", true).apply();
             return;
         }
-        setBusy(true, "Migrando tua lista salva pro banco novo…");
+        if (activeSyncJob != null) {
+            log("Migração: esperando a sincronização atual terminar");
+            return;
+        }
+        SyncJob job = newSyncJob("migracao", "Migrando lista salva", false, null);
+        SyncJob use = tryAcquireSync(job);
+        if (use == null) return;
+        setInsertStatus("Migrando tua lista salva pro banco novo…", MUTED);
         log("Migração: lista antiga encontrada, importando pro SQLite");
-        new Thread(() -> {
-            ImportSession session = new ImportSession(false);
-            try {
-                ParseResult r;
-                if (f.exists() && f.length() > 0) {
-                    r = parseStream(new FileInputStream(f), Charset.forName("UTF-8"),
-                            "Migrando lista salva", session);
-                } else {
-                    r = parseReader(new BufferedReader(new StringReader(old)), null, session);
-                }
-                session.finish();
-                prefs.edit().putBoolean("dbPlaylistMigrated", true)
-                        .remove("playlist").apply();
-                try {
-                    File bak = new File(getFilesDir(), "playlist.m3u.migrado");
-                    if (f.exists()) f.renameTo(bak);
-                } catch (Exception ignored) {}
-                log("Migração: " + session.parsed + " canais da lista antiga no SQLite ("
-                        + session.novos + " novos); total=" + totalChannels);
-                runOnUiThread(() -> {
-                    setBusy(false, null);
-                    groupBarSignature = ""; invalidateCounts();
-                    refresh();
-                    if (totalChannels > 0) goNav(0);
-                });
-            } catch (Exception e) {
-                session.finish();
-                log("Migração da lista antiga: ERRO " + e
-                        + " (parcial de " + session.parsed + " canais mantido)");
-                runOnUiThread(() -> { setBusy(false, null); refresh(); });
+        dispatchSyncJob(use);
+    }
+
+    void runMigrationJob(SyncJob job) {
+        ImportSession session = makeImportSession(job);
+        try {
+            File f = new File(getFilesDir(), "playlist.m3u");
+            String old = prefs.getString("playlist", "");
+            ParseResult r;
+            if (f.exists() && f.length() > 0) {
+                r = parseStream(new FileInputStream(f), Charset.forName("UTF-8"),
+                        "Migrando lista salva", session, 0);
+            } else {
+                r = parseReader(new BufferedReader(new StringReader(old)), null, session, 0);
             }
-        }).start();
+            session.finish();
+            prefs.edit().putBoolean("dbPlaylistMigrated", true)
+                    .remove("playlist").apply();
+            try {
+                File bak = new File(getFilesDir(), "playlist.m3u.migrado");
+                if (f.exists()) f.renameTo(bak);
+            } catch (Exception ignored) {}
+            log("Migração: " + session.parsed + " canais da lista antiga no SQLite ("
+                    + session.novos + " novos); total=" + totalChannels);
+            runOnUiThread(() -> {
+                groupBarSignature = ""; invalidateCounts();
+                refresh();
+                if (totalChannels > 0 && appForeground && !syncUserMovedAway) goNav(0);
+            });
+        } catch (ImportCancelled e) {
+            session.finish();
+            job.outcome = "cancelado";
+            log("Migração: cancelada; parcial mantido, retoma na próxima abertura");
+        } catch (Exception e) {
+            session.finish();
+            job.outcome = "erro";
+            log("Migração da lista antiga: ERRO " + e
+                    + " (parcial de " + session.parsed + " canais mantido)");
+            runOnUiThread(this::refresh);
+        }
     }
 
     static String fmtCount(long n) {
         return String.format(Locale.ROOT, "%,d", n).replace(',', '.');
     }
     long typeGroupedCount(int type) {
-        String key = "typeCount|" + type;
+        String key = "typeCount|" + type + "|" + (adultMode ? "r" : "n");
         Long cached = countCache.get(key);
         if (cached != null) return cached;
         long n = dbCount("SELECT COUNT(*) FROM (SELECT 1 FROM channels c "
-                + "WHERE c.type=" + type + " GROUP BY c.type, c.base_key)", null);
+                + "WHERE c.type=" + type + " AND COALESCE(c.is_adult,0)="
+                + (adultMode ? "1" : "0") + " GROUP BY c.type, c.base_key)", null);
         countCache.put(key, n);
         return n;
     }
@@ -5130,13 +6706,18 @@ public class MainActivity extends Activity {
         // v3.2: rótulo = filtro atual; contagem = itens agrupados do filtro
         // (variantes/episódios contam 1), nunca o total bruto da lista
         // grade de pôsteres só no on demand; episódios ficam em lista
-        boolean posterGrid = seriesKey == null && (selType == 1 || selType == 2 || selType == 3);
+        boolean posterGrid = seriesKey == null
+                && (selType == 1 || selType == 2 || selType == 3
+                    || (navDest == 3 && !adultMode));
         int widthDp = (int) (getResources().getDisplayMetrics().widthPixels
                 / getResources().getDisplayMetrics().density);
         int cols = posterGrid ? Math.max(3, Math.min(6, widthDp / (POSTER_W_DP + SPACE_DP))) : 1;
         if (list.getNumColumns() != cols) list.setNumColumns(cols);
-        String headLabel = seriesKey != null ? seriesName
-                : favOnly && navDest == 3 ? "Minha Lista"
+        String headLabel = adultMode ? "Área reservada"
+                : seriesKey != null ? seriesName
+                : navDest == 3 ? "Minha Lista"
+                : navDest == 1 ? "Guia"
+                : navDest == 2 ? "Filmes e séries"
                 : selType == 0 ? "Ao vivo" : selType == 3 ? "On Demand"
                 : selType == 1 ? "Filmes" : selType == 2 ? "Séries" : "Biblioteca";
         channelsHeader.setText(headLabel);
@@ -5149,7 +6730,16 @@ public class MainActivity extends Activity {
                  + "  •  " + fmtCount(typeGroupedCount(1)) + " filmes"
                  + "  •  " + fmtCount(typeGroupedCount(2)) + " séries";
         }
-        if (channelsSub != null) channelsSub.setText(totalChannels == 0 ? "" : sub);
+        if (channelsSub != null) channelsSub.setText(adultMode
+                ? "Conteúdo separado da biblioteca principal. " + sub
+                : shownTotal == 0 && totalChannels == 0 ? "" : sub);
+        if (reservedRow != null) {
+            reservedRow.setVisibility(navDest == 3 || adultMode ? View.VISIBLE : View.GONE);
+            reservedBtn.setVisibility(adultMode ? View.GONE : View.VISIBLE);
+            reservedBackBtn.setVisibility(adultMode ? View.VISIBLE : View.GONE);
+            reservedLockBtn.setVisibility(adultMode ? View.VISIBLE : View.GONE);
+        }
+        updateGuidePreviewVisibility();
         boolean empty = shownTotal == 0;
         syncGuideToggle();
         boolean grid = guideGridMode && selType == 0 && seriesKey == null && !empty;
@@ -5172,15 +6762,20 @@ public class MainActivity extends Activity {
                 emptyBtn.setVisibility(View.VISIBLE);
             } else if (selType == 0) {
                 emptyText.setText("Nenhum canal ao vivo nesta lista/filtro.\n"
-                        + "Filmes e séries ficam em On Demand.");
+                        + "Filmes e séries ficam na aba Filmes.");
                 emptyBtn.setVisibility(View.GONE);
             } else if (selType == 3 || selType == 1 || selType == 2) {
                 emptyText.setText("Nada on demand aqui ainda \n"
                         + "Filmes e séries são detectados pelo link/grupo/nome (S01E01). "
                         + "Se tua lista só tem canal ao vivo, é isso mesmo.");
                 emptyBtn.setVisibility(View.GONE);
+            } else if (adultMode) {
+                emptyText.setText("Nada por aqui.\nQuando uma lista trouxer conteúdo "
+                        + "dessa área, ele aparece só aqui dentro.");
+                emptyBtn.setVisibility(View.GONE);
             } else if (favOnly) {
-                emptyText.setText("Nenhum favorito ainda ⭐\nToque na estrela de um canal pra favoritar.");
+                emptyText.setText("Tua lista está vazia.\nToque na estrela de um canal, "
+                        + "filme ou série pra guardar aqui.");
                 emptyBtn.setVisibility(View.GONE);
             } else if (signalOnly) {
                 emptyText.setText("Nenhum canal confirmado com sinal ainda \n"
@@ -5207,7 +6802,8 @@ public class MainActivity extends Activity {
                     LinearLayout row;
                     Object[] h;
                     boolean poster = seriesKey == null
-                            && (selType == 1 || selType == 2 || selType == 3);
+                            && (selType == 1 || selType == 2 || selType == 3
+                                || (navDest == 3 && !adultMode));
                     if (v instanceof LinearLayout && v.getTag() instanceof Object[]
                             && ((Object[]) v.getTag()).length > 9
                             && ((Boolean) ((Object[]) v.getTag())[7]) == poster) {
@@ -5218,10 +6814,23 @@ public class MainActivity extends Activity {
                         row = new LinearLayout(MainActivity.this);
                         row.setOrientation(LinearLayout.VERTICAL);
                         row.setBackgroundColor(Color.TRANSPARENT);
-                        row.setPadding(dp(6), dp(6), dp(6), dp(SPACE_DP));
+                        row.setPadding(0, 0, 0, dp(SPACE_DP));
                         FrameLayout logoBox = new FrameLayout(MainActivity.this);
-                        logoBox.setBackground(rounded(SURFACE2, CORNER_DP));
+                        logoBox.setBackground(rounded(SURFACE2, 10));
                         logoBox.setClipToOutline(true);
+                        TextView typeSelo = selo("", Color.argb(190, 0, 0, 0), Color.WHITE);
+                        typeSelo.setTag("typeSelo");
+                        FrameLayout.LayoutParams tsLp = new FrameLayout.LayoutParams(
+                                -2, -2, Gravity.TOP | Gravity.START);
+                        tsLp.leftMargin = dp(6); tsLp.topMargin = dp(6);
+                        logoBox.addView(typeSelo, tsLp);
+                        TextView ccSelo = selo("CC", Color.WHITE, Color.BLACK);
+                        ccSelo.setTag("ccSelo");
+                        ccSelo.setVisibility(View.GONE);
+                        FrameLayout.LayoutParams ccLp2 = new FrameLayout.LayoutParams(
+                                -2, -2, Gravity.BOTTOM | Gravity.START);
+                        ccLp2.leftMargin = dp(6); ccLp2.bottomMargin = dp(6);
+                        logoBox.addView(ccSelo, ccLp2);
                         TextView letter = tv("?", 40, ACCENT);
                         letter.setTypeface(null, Typeface.BOLD);
                         letter.setGravity(Gravity.CENTER);
@@ -5243,16 +6852,17 @@ public class MainActivity extends Activity {
                         logoBox.addView(check, new FrameLayout.LayoutParams(
                                 -2, -2, Gravity.TOP | Gravity.START));
                         row.addView(logoBox, lp(-1, dp(POSTER_W_DP * 3 / 2)));
-                        TextView n = tv("", BASE_FONT_SP, TEXT);
+                        logoBox.setTag("logoBox");
+                        TextView n = tv("", 14, TEXT);
                         n.setTypeface(null, Typeface.BOLD);
                         n.setPadding(0, dp(8), 0, 0);
                         n.setMaxLines(2);
                         n.setEllipsize(TextUtils.TruncateAt.END);
-                        TextView g = tv("", 12, MUTED);
+                        TextView g = tv("", 12.5f, TEXT3);
                         g.setPadding(0, dp(2), 0, 0);
                         g.setSingleLine(true);
                         g.setEllipsize(TextUtils.TruncateAt.END);
-                        TextView badge = tv("", 12, MUTED);
+                        TextView badge = tv("", 12, TEXT3);
                         badge.setPadding(0, dp(2), 0, 0);
                         badge.setMaxLines(2);
                         badge.setEllipsize(TextUtils.TruncateAt.END);
@@ -5262,42 +6872,51 @@ public class MainActivity extends Activity {
                     } else {
                         row = new LinearLayout(MainActivity.this);
                         row.setOrientation(LinearLayout.HORIZONTAL);
-                        row.setGravity(Gravity.CENTER_VERTICAL);
-                        row.setBackground(rounded(SURFACE, 8));
-                        row.setPadding(dp(12), dp(10), dp(12), dp(10));
-                        row.setMinimumHeight(dp(68));
-                        // Logo (tvg-logo) com letra de reserva
+                        row.setBackground(cardBg());
+                        row.setPadding(dp(14), dp(14), dp(14), dp(14));
+                        // Logo 38 raio 9 com letra de reserva
                         FrameLayout logoBox = new FrameLayout(MainActivity.this);
-                        logoBox.setBackground(rounded(SURFACE2, 6));
-                        TextView letter = tv("?", 24, ACCENT_SOFT);
+                        logoBox.setBackground(rounded(SURFACE2, 9));
+                        logoBox.setClipToOutline(true);
+                        TextView letter = tv("?", 18, ACCENT_SOFT);
                         letter.setTypeface(null, Typeface.BOLD);
                         letter.setGravity(Gravity.CENTER);
                         logoBox.addView(letter, new FrameLayout.LayoutParams(-1, -1));
                         ImageView img = new ImageView(MainActivity.this);
                         img.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                        img.setPadding(dp(4), dp(4), dp(4), dp(4));
+                        img.setPadding(dp(3), dp(3), dp(3), dp(3));
                         logoBox.addView(img, new FrameLayout.LayoutParams(-1, -1));
-                        LinearLayout.LayoutParams lb = lp(dp(56), dp(52));
+                        LinearLayout.LayoutParams lb = lp(dp(38), dp(38));
                         lb.rightMargin = dp(12);
                         row.addView(logoBox, lb);
                         LinearLayout col = new LinearLayout(MainActivity.this);
                         col.setOrientation(LinearLayout.VERTICAL);
-                        TextView n = tv("", 17, TEXT);
+                        LinearLayout nameRow = new LinearLayout(MainActivity.this);
+                        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+                        TextView n = tv("", 15, TEXT);
                         n.setTypeface(null, Typeface.BOLD);
                         n.setPadding(0, 0, 0, 0);
                         n.setSingleLine(true);
                         n.setEllipsize(TextUtils.TruncateAt.END);
-                        TextView g = tv("", 14, MUTED);
-                        g.setPadding(0, dp(2), 0, 0);
+                        nameRow.addView(n, lpW(0, -2, 1));
+                        TextView ccSelo = selo("CC", Color.WHITE, Color.BLACK);
+                        ccSelo.setTag("ccSelo");
+                        ccSelo.setVisibility(View.GONE);
+                        LinearLayout.LayoutParams ccLp3 = lp(-2, -2);
+                        ccLp3.leftMargin = dp(8);
+                        nameRow.addView(ccSelo, ccLp3);
+                        TextView g = tv("", 12, TEXT3);
+                        g.setPadding(0, dp(1), 0, 0);
                         g.setSingleLine(true);
                         g.setEllipsize(TextUtils.TruncateAt.END);
-                        TextView badge = tv("", 13, MUTED);
+                        TextView badge = tv("", 12, TEXT3);
                         badge.setPadding(0, dp(3), 0, 0);
-                        col.addView(n);
+                        col.addView(nameRow);
                         col.addView(g);
                         // v3.18 linha de guia estilo TV: agora (destaque),
                         // barra de progresso do programa e a seguir
-                        TextView epgNow = tv("", 14, TEXT);
+                        TextView epgNow = tv("", 16, TEXT);
+                        epgNow.setTypeface(null, Typeface.BOLD);
                         epgNow.setPadding(0, dp(3), 0, 0);
                         epgNow.setSingleLine(true);
                         epgNow.setEllipsize(TextUtils.TruncateAt.END);
@@ -5335,10 +6954,53 @@ public class MainActivity extends Activity {
                     CheckBox check = (CheckBox) h[6];
                     check.setVisibility(selectMode ? View.VISIBLE : View.GONE);
                     check.setChecked(isSelected(c.url));
-                    GradientDrawable rowBg = rounded(
-                            selectMode && isSelected(c.url) ? SURFACE2 : SURFACE, CORNER_DP);
-                    rowBg.setStroke(dp(1), SURFACE2);
-                    row.setBackground(rowBg);
+                    if (!poster) {
+                        GradientDrawable rowBg = rounded(
+                                selectMode && isSelected(c.url) ? SURFACE2 : CARD, CORNER_DP);
+                        boolean previewSel = navDest == 1 && guidePreviewCh != null
+                                && c.url.equals(guidePreviewCh.url);
+                        rowBg.setStroke(dp(1), previewSel ? ACCENT : BORDER);
+                        row.setBackground(rowBg);
+                    } else {
+                        // arte 2:3 conforme a largura da coluna
+                        View lb2 = row.findViewWithTag("logoBox");
+                        if (lb2 != null && parent.getWidth() > 0) {
+                            int cols = Math.max(1, list.getNumColumns());
+                            int w = (parent.getWidth() - dp(12) * (cols - 1)) / cols;
+                            LinearLayout.LayoutParams alp =
+                                    (LinearLayout.LayoutParams) lb2.getLayoutParams();
+                            int wantH = Math.round(w * 1.5f);
+                            if (alp.height != wantH) { alp.height = wantH; lb2.setLayoutParams(alp); }
+                        }
+                        img.setScaleType(c.type == TYPE_LIVE
+                                ? ImageView.ScaleType.FIT_CENTER
+                                : ImageView.ScaleType.CENTER_CROP);
+                        img.setPadding(c.type == TYPE_LIVE ? dp(14) : 0,
+                                c.type == TYPE_LIVE ? dp(14) : 0,
+                                c.type == TYPE_LIVE ? dp(14) : 0,
+                                c.type == TYPE_LIVE ? dp(14) : 0);
+                        TextView ts = (TextView) row.findViewWithTag("typeSelo");
+                        if (ts != null) {
+                            ts.setText(typeLabel(c.type));
+                            ts.bringToFront();
+                        }
+                    }
+                    TextView ccS = (TextView) row.findViewWithTag("ccSelo");
+                    if (ccS != null) {
+                        int known = ccKnown(c.url);
+                        if (known == 1) {
+                            ccS.setText("CC");
+                            ccS.setBackground(rounded(Color.WHITE, 6));
+                            ccS.setTextColor(Color.BLACK);
+                            ccS.setVisibility(View.VISIBLE);
+                        } else if (known == -1 && !poster) {
+                            ccS.setText("sem CC");
+                            ccS.setBackground(rounded(SURFACE2, 6));
+                            ccS.setTextColor(TEXT3);
+                            ccS.setVisibility(View.VISIBLE);
+                        } else ccS.setVisibility(View.GONE);
+                        ccS.bringToFront();
+                    }
                     n.setText(displayName(c));
                     String meta = c.group;
                     if (!c.lang.isEmpty()) meta += "  •  " + c.lang;
@@ -5370,14 +7032,16 @@ public class MainActivity extends Activity {
                     if (epgNowTv != null && c.type == TYPE_LIVE
                             && (!c.epgNow.isEmpty() || !c.epgNext.isEmpty())) {
                         StringBuilder eb = new StringBuilder();
-                        if (!c.epgNow.isEmpty())
-                            eb.append("Agora ").append(epgClock(c.epgStart))
-                              .append("–").append(epgClock(c.epgStop))
-                              .append("  ").append(c.epgNow);
+                        if (!c.epgNow.isEmpty()) eb.append(c.epgNow);
                         if (!c.epgNext.isEmpty()) {
                             if (eb.length() > 0) eb.append("\n");
-                            eb.append("A seguir ").append(epgClock(c.epgNextStart))
-                              .append("  ").append(c.epgNext);
+                            eb.append(epgClock(c.epgStart)).append("–")
+                              .append(epgClock(c.epgStop))
+                              .append("  •  A seguir: ").append(c.epgNext)
+                              .append(" · ").append(epgClock(c.epgNextStart));
+                        } else if (!c.epgNow.isEmpty()) {
+                            eb.append("\n").append(epgClock(c.epgStart))
+                              .append("–").append(epgClock(c.epgStop));
                         }
                         epgNowTv.setText(eb.toString());
                         epgNowTv.setSingleLine(false);
@@ -5399,8 +7063,8 @@ public class MainActivity extends Activity {
                     final Ch fc = c;
                     star.setOnClickListener(x -> {
                         toggleFav(fc);
-                        toast(fc.fav ? "Favoritado: " + fc.name : "Removido dos favoritos");
-                        log("Favorito " + (fc.fav ? "adicionado" : "removido") + ": " + fc.name);
+                        toast(fc.fav ? "Na Minha Lista" : "Removido da Minha Lista");
+                        log("Favorito " + (fc.fav ? "adicionado" : "removido") + ": " + logName(fc));
                         refresh();
                     });
                     String initial = c.name == null || c.name.trim().isEmpty()
@@ -5507,9 +7171,15 @@ public class MainActivity extends Activity {
     void play(Ch c) { play(c, -1); }
 
     void play(Ch c, int pos) {
+        classifyInto(c);
+        if (!c.adult) c.adult = isAdultContent(c.name, c.group);
+        if (c.adult && !adultUnlocked) {
+            toast("Esse item fica na área reservada");
+            return;
+        }
         navDest = 0;
         show(pagePlayer);
-        classifyInto(c);
+        resetVideoZoom();
         if (c.type == TYPE_LIVE && c.variants > 1) {
             List<Ch> vars = variantsOf(c);
             if (!vars.isEmpty()) {
@@ -5527,7 +7197,7 @@ public class MainActivity extends Activity {
                 // mesmo canal, começa nele (4K continua no menu Qualidade).
                 if (qualityRank(c) == 4) {
                     for (Ch v : vars) if (qualityRank(v) == 3 && v.health != 2) {
-                        log("Player: começando em FHD em vez de 4K (banda): " + v.name);
+                        log("Player: começando em FHD em vez de 4K (banda): " + logName(v));
                         v.variants = vars.size(); v.fav = c.fav; c = v; break;
                     }
                 }
@@ -5553,6 +7223,7 @@ public class MainActivity extends Activity {
                 + (c.group == null || c.group.isEmpty() ? "" : "  •  " + c.group)
                 + (c.variants > 1 && c.type == TYPE_LIVE ? "  •  " + c.variants + " fontes" : "")
                 + (c.health == 2 ? "  •  sem sinal da última vez" : c.health == 1 ? "  •  ● com sinal" : ""));
+        updatePlayerBadges();
         if (seekRow != null) seekRow.setVisibility(c.type != TYPE_LIVE ? View.VISIBLE : View.GONE);
         if (qualityBtn != null) qualityBtn.setVisibility(c.type == TYPE_LIVE ? View.VISIBLE : View.GONE);
         prefs.edit().putString("lastName", c.name).putString("lastUrl", c.url).apply();
@@ -5581,7 +7252,7 @@ public class MainActivity extends Activity {
             headers.put("Referer", origin + "/");
             headers.put("Origin", origin);
         } catch (Exception e) { /* link não-HTTP: sem Referer/Origin */ }
-        log("Player: abrindo " + c.name + " [" + maskUrl(c.url)
+        log("Player: abrindo " + logName(c) + " [" + maskUrl(c.url)
                 + "] via ExoPlayer com cabeçalhos " + headers.keySet());
         try {
             // v3.5: se o servidor derruba sempre, troca a identidade
@@ -5610,7 +7281,7 @@ public class MainActivity extends Activity {
                 if (resume > 0) {
                     player.seekTo(resume);
                     showStatus("Continuando de " + fmtTime(resume), TEXT, true);
-                    log("Player: continuando " + c.name + " de " + fmtTime(resume));
+                    log("Player: continuando " + logName(c) + " de " + fmtTime(resume));
                 }
             }
             player.play();
@@ -5965,7 +7636,7 @@ public class MainActivity extends Activity {
             castPlayingSince = 0; castLastPos = -1;
         }
         showStatus("Enviando para " + castDeviceName + "…", TEXT, false);
-        log("Cast: carregando " + c.name + " [" + maskUrl(url) + "] tipo="
+        log("Cast: carregando " + logName(c) + " [" + maskUrl(url) + "] tipo="
                 + castContentType(url) + " pos=" + fmtTime(posMs)
                 + " tentativa=" + attempt + "/3 aoVivo=" + live);
         RemoteMediaClient rmc = castSession.getRemoteMediaClient();
@@ -6442,53 +8113,81 @@ public class MainActivity extends Activity {
             return;
         }
         if (rq == reqFile && rc == RESULT_OK && d != null) {
-            setBusy(true, "Lendo o arquivo…");
-            final ImportSession session = newImportSession();
-            new Thread(() -> {
-                try {
-                    InputStream in = getContentResolver().openInputStream(d.getData());
-                    if (in == null) throw new IOException("não consegui abrir o arquivo");
-                    PushbackInputStream pb = new PushbackInputStream(new BufferedInputStream(in, 65536), 4);
-                    byte[] magic = new byte[4]; int mn = pb.read(magic);
-                    if (mn > 0) pb.unread(magic, 0, mn);
-                    ParseResult r;
-                    if (isZipMagic(magic)) {
-                        log("Arquivo: ZIP detectado, importando todas as .m3u/.m3u8 de dentro");
-                        r = parseZip(pb, "Lendo o ZIP", session);
-                    } else {
-                        r = parseStream(pb, Charset.forName("UTF-8"), "Lendo o arquivo", session);
-                        if (r.hlsStream && r.extinf == 0) {
-                            log("Arquivo: .m3u8 é stream HLS único (variantes=" + r.hlsVariants
-                                    + ", segmentos=" + r.hlsSegments + ") sem endereço tocável — nada importado");
-                            r.firstContent = "stream HLS único (.m3u8 de um canal só, sem link) — cola o link dele no campo de link";
-                        }
-                    }
-                    log("Arquivo: " + r.bytes + " bytes lidos em fluxo");
-                    logParse("arquivo", r, r.firstContent);
-                    session.finish();
-                    final ParseResult fr = r;
-                    runOnUiThread(() -> { setBusy(false, null); finishImport(fr, session, fr.firstContent, "arquivo", false); });
-                } catch (ImportCancelled e) {
-                    session.finish();
-                    log("Arquivo: importação cancelada; parcial mantido (" + session.parsed + " canais)");
-                    runOnUiThread(() -> { setBusy(false, null); finishImport(new ParseResult(), session, "", "arquivo", true); });
-                } catch (Exception e) {
-                    session.finish();
-                    session.logFilterSummary("arquivo (erro)");
-                    log("Arquivo: ERRO " + e
-                            + (session.parsed > 0 ? " (parcial de " + session.parsed + " canais mantido)" : ""));
-                    runOnUiThread(() -> {
-                        setBusy(false, null);
-                        refresh();
-                        setInsertStatus("Não consegui abrir o arquivo inteiro \nMotivo: " + e.getMessage()
-                                + (session.parsed > 0
-                                    ? "\n✅ " + session.novos + " canais novos já ficaram salvos." : ""), ERR);
-                    });
-                }
-            }).start();
+            if (syncBusyGuard(true)) return;
+            Uri uri = d.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception e) {
+                log("Arquivo: sem permissão persistente pro arquivo (" + e
+                        + "); se o app morrer no meio, escolhe o arquivo de novo");
+            }
+            SyncJob job = newSyncJob("arquivo", "Importando arquivo", true, null);
+            captureImportOptions(job);
+            job.payloadKind = "uri";
+            job.payload = String.valueOf(uri);
+            job.payloadSource = "arquivo";
+            job.payloadReady = true;
+            SyncJob use = tryAcquireSync(job);
+            if (use == null) { syncBusyGuard(true); return; }
+            setInsertStatus("Lendo o arquivo… pode sair do app, continua em segundo plano.", MUTED);
+            dispatchSyncJob(use);
         }
     }
 
+    void runFileJob(SyncJob job) {
+        ImportSession session = makeImportSession(job);
+        try {
+            if (job.index >= 1) {
+                runOnUiThread(() -> finishImport(new ParseResult(), session, "", "arquivo", false, job));
+                return;
+            }
+            InputStream in = getContentResolver().openInputStream(Uri.parse(job.payload));
+            if (in == null) throw new IOException("não consegui abrir o arquivo");
+            PushbackInputStream pb = new PushbackInputStream(new BufferedInputStream(in, 65536), 4);
+            byte[] magic = new byte[4]; int mn = pb.read(magic);
+            if (mn > 0) pb.unread(magic, 0, mn);
+            ParseResult r;
+            if (isZipMagic(magic)) {
+                log("Arquivo: ZIP detectado, importando todas as .m3u/.m3u8 de dentro");
+                r = parseZip(pb, "Lendo o ZIP", session, job.checkpointRead);
+            } else {
+                r = parseStream(pb, Charset.forName("UTF-8"), "Lendo o arquivo",
+                        session, job.checkpointRead);
+                if (r.hlsStream && r.extinf == 0) {
+                    log("Arquivo: .m3u8 é stream HLS único (variantes=" + r.hlsVariants
+                            + ", segmentos=" + r.hlsSegments + ") sem endereço tocável — nada importado");
+                    r.firstContent = "stream HLS único (.m3u8 de um canal só, sem link) — cola o link dele no campo de link";
+                }
+            }
+            log("Arquivo: " + r.bytes + " bytes lidos em fluxo");
+            logParse("arquivo", r, r.firstContent);
+            session.finish();
+            job.index = 1;
+            persistSyncJob(job);
+            final ParseResult fr = r;
+            runOnUiThread(() -> finishImport(fr, session, fr.firstContent, "arquivo", false, job));
+        } catch (ImportCancelled e) {
+            session.finish();
+            job.outcome = "cancelado";
+            log("Arquivo: importação cancelada; parcial mantido (" + session.parsed + " canais)");
+            runOnUiThread(() -> finishImport(new ParseResult(), session, "", "arquivo", true, job));
+        } catch (Exception e) {
+            session.finish();
+            session.logFilterSummary("arquivo (erro)");
+            job.outcome = "erro";
+            log("Arquivo: ERRO " + e
+                    + (session.parsed > 0 ? " (parcial de " + session.parsed + " canais mantido)" : ""));
+            runOnUiThread(() -> {
+                refresh();
+                setInsertStatus("Não consegui abrir o arquivo inteiro \nMotivo: " + e.getMessage()
+                        + (session.parsed > 0
+                            ? "\n✅ " + session.novos + " canais novos já ficaram salvos." : "")
+                        + "\nCheckpoint de " + job.checkpointRead + " canais guardado: "
+                        + "abre o mesmo arquivo de novo pra retomar de onde parou.", ERR);
+            });
+        }
+    }
     // ---------- Atualização (método Constela: versao.json + apk.b64) ----------
     void checkUpdates(boolean manual) {
         if (manual) {
@@ -6617,42 +8316,60 @@ public class MainActivity extends Activity {
         TextView t = tv(title, 18, TEXT);
         t.setTypeface(null, Typeface.BOLD);
         t.setLetterSpacing(-0.01f);
-        t.setPadding(0, dp(16), 0, dp(6));
+        t.setPadding(0, dp(28), 0, dp(12));
         t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END);
         box.addView(t);
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
+        hs.setClipToPadding(false);
         LinearLayout strip = new LinearLayout(this);
-        strip.addView(tv("Carregando…", 13, MUTED));
+        strip.addView(tv("Carregando…", 13, TEXT3));
         hs.addView(strip);
         box.addView(hs);
         box.setTag(strip);
         return box;
     }
 
-    View posterCard(String name, String poster, String meta, View.OnClickListener click) {
+    View posterCard(Ch c, View.OnClickListener click) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         FrameLayout art = new FrameLayout(this);
-        art.setBackground(rounded(SURFACE2, CORNER_DP));
+        art.setBackground(rounded(SURFACE2, 10));
         art.setClipToOutline(true);
-        TextView letter = tv(name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT),
-                44, ACCENT);
+        TextView letter = tv(displayName(c).isEmpty() ? "?"
+                : displayName(c).substring(0, 1).toUpperCase(Locale.ROOT), 40, ACCENT);
         letter.setTypeface(null, Typeface.BOLD);
         letter.setGravity(Gravity.CENTER);
         art.addView(letter, new FrameLayout.LayoutParams(-1, -1));
         ImageView img = new ImageView(this);
-        img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        img.setScaleType(c.type == TYPE_LIVE
+                ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
+        if (c.type == TYPE_LIVE) img.setPadding(dp(12), dp(12), dp(12), dp(12));
         art.addView(img, new FrameLayout.LayoutParams(-1, -1));
+        TextView ts = selo(typeLabel(c.type), Color.argb(190, 0, 0, 0), Color.WHITE);
+        FrameLayout.LayoutParams tsLp = new FrameLayout.LayoutParams(
+                -2, -2, Gravity.TOP | Gravity.START);
+        tsLp.leftMargin = dp(6); tsLp.topMargin = dp(6);
+        art.addView(ts, tsLp);
+        if (ccKnown(c.url) == 1) {
+            TextView cc = selo("CC", Color.WHITE, Color.BLACK);
+            FrameLayout.LayoutParams ccLp = new FrameLayout.LayoutParams(
+                    -2, -2, Gravity.BOTTOM | Gravity.START);
+            ccLp.leftMargin = dp(6); ccLp.bottomMargin = dp(6);
+            art.addView(cc, ccLp);
+        }
         card.addView(art, lp(dp(POSTER_W_DP), dp(POSTER_W_DP * 3 / 2)));
-        TextView n = tv(name, BASE_FONT_SP, TEXT);
+        TextView n = tv(displayName(c), 14, TEXT);
         n.setTypeface(null, Typeface.BOLD);
-        n.setPadding(0, dp(6), 0, 0);
+        n.setPadding(0, dp(8), 0, 0);
         n.setMaxLines(2); n.setEllipsize(TextUtils.TruncateAt.END);
         card.addView(n, lp(dp(POSTER_W_DP), -2));
-        if (meta != null && !meta.isEmpty()) {
-            TextView m = tv(meta, 12, MUTED);
-            m.setPadding(0, dp(1), 0, 0);
+        String meta = c.group == null ? "" : c.group;
+        if (c.type == TYPE_SERIES && c.variants > 1)
+            meta = c.variants + " episódios" + (meta.isEmpty() ? "" : "  •  " + meta);
+        if (!meta.isEmpty()) {
+            TextView m = tv(meta, 12.5f, TEXT3);
+            m.setPadding(0, dp(2), 0, 0);
             m.setSingleLine(true); m.setEllipsize(TextUtils.TruncateAt.END);
             card.addView(m, lp(dp(POSTER_W_DP), -2));
         }
@@ -6660,7 +8377,153 @@ public class MainActivity extends Activity {
         cp.rightMargin = dp(SPACE_DP);
         card.setLayoutParams(cp);
         card.setOnClickListener(click);
-        loadLogo(img, letter, poster);
+        loadLogo(img, letter, c.logo);
+        return card;
+    }
+
+    /** Cartão horizontal do Continuar assistindo (miniatura 16:9). */
+    View continueCard(Ch c) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout art = new FrameLayout(this);
+        art.setBackground(rounded(SURFACE2, 10));
+        art.setClipToOutline(true);
+        TextView letter = tv(displayName(c).isEmpty() ? "?"
+                : displayName(c).substring(0, 1).toUpperCase(Locale.ROOT), 36, ACCENT);
+        letter.setTypeface(null, Typeface.BOLD);
+        letter.setGravity(Gravity.CENTER);
+        art.addView(letter, new FrameLayout.LayoutParams(-1, -1));
+        ImageView img = new ImageView(this);
+        img.setScaleType(c.type == TYPE_LIVE
+                ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
+        if (c.type == TYPE_LIVE) img.setPadding(dp(16), dp(16), dp(16), dp(16));
+        art.addView(img, new FrameLayout.LayoutParams(-1, -1));
+        TextView ts = selo(c.type == TYPE_LIVE ? "● AO VIVO" : typeLabel(c.type),
+                c.type == TYPE_LIVE ? ACCENT : Color.argb(190, 0, 0, 0), Color.WHITE);
+        FrameLayout.LayoutParams tsLp = new FrameLayout.LayoutParams(
+                -2, -2, Gravity.TOP | Gravity.START);
+        tsLp.leftMargin = dp(8); tsLp.topMargin = dp(8);
+        art.addView(ts, tsLp);
+        if (ccKnown(c.url) == 1) {
+            TextView cc = selo("CC", Color.WHITE, Color.BLACK);
+            FrameLayout.LayoutParams ccLp = new FrameLayout.LayoutParams(
+                    -2, -2, Gravity.TOP | Gravity.END);
+            ccLp.rightMargin = dp(8); ccLp.topMargin = dp(8);
+            art.addView(cc, ccLp);
+        }
+        card.addView(art, lp(dp(220), dp(124)));
+        TextView n = tv(displayName(c), 15, TEXT);
+        n.setTypeface(null, Typeface.BOLD);
+        n.setPadding(0, dp(8), 0, 0);
+        n.setSingleLine(true); n.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(n, lp(dp(220), -2));
+        String meta;
+        if (c.type != TYPE_LIVE && c.progDur > 0 && c.progPos > 0) {
+            long leftMin = Math.max(1, (c.progDur - c.progPos) / 60000);
+            meta = "Faltam " + leftMin + " min  •  parou em " + fmtTime(c.progPos);
+        } else if (c.type == TYPE_LIVE && !c.epgNow.isEmpty()) {
+            meta = "Agora: " + c.epgNow;
+        } else meta = c.group == null ? "" : c.group;
+        TextView m = tv(meta, 12.5f, TEXT3);
+        m.setPadding(0, dp(2), 0, 0);
+        m.setSingleLine(true); m.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(m, lp(dp(220), -2));
+        if (c.type != TYPE_LIVE && c.progDur > 0) {
+            ProgressBar bar = new ProgressBar(this, null,
+                    android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(1000);
+            bar.setProgress((int) (1000L * Math.min(c.progPos, c.progDur) / c.progDur));
+            bar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+            bar.setProgressBackgroundTintList(
+                    android.content.res.ColorStateList.valueOf(SURFACE2));
+            LinearLayout.LayoutParams bp = lp(dp(220), dp(4)); bp.topMargin = dp(6);
+            card.addView(bar, bp);
+        }
+        LinearLayout.LayoutParams cp = lp(dp(220), -2);
+        cp.rightMargin = dp(SPACE_DP);
+        card.setLayoutParams(cp);
+        card.setOnClickListener(v -> {
+            if (c.type == TYPE_LIVE) play(c);
+            else showDetail(c);
+        });
+        loadLogo(img, letter, c.logo);
+        return card;
+    }
+
+    /** Cartão de canal do Ao vivo agora: toque leva ao Guia com prévia. */
+    View liveNowCard(Ch c) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(cardBg());
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout logoBox = new FrameLayout(this);
+        logoBox.setBackground(rounded(SURFACE2, 9));
+        logoBox.setClipToOutline(true);
+        TextView letter = tv(displayName(c).isEmpty() ? "?"
+                : displayName(c).substring(0, 1).toUpperCase(Locale.ROOT), 18, ACCENT_SOFT);
+        letter.setTypeface(null, Typeface.BOLD);
+        letter.setGravity(Gravity.CENTER);
+        logoBox.addView(letter, new FrameLayout.LayoutParams(-1, -1));
+        ImageView img = new ImageView(this);
+        img.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        img.setPadding(dp(3), dp(3), dp(3), dp(3));
+        logoBox.addView(img, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout.LayoutParams lb = lp(dp(38), dp(38)); lb.rightMargin = dp(10);
+        top.addView(logoBox, lb);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView n = tv(displayName(c), 15, TEXT);
+        n.setTypeface(null, Typeface.BOLD);
+        n.setPadding(0, 0, 0, 0);
+        n.setSingleLine(true); n.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(n);
+        TextView g = tv(c.group == null ? "" : c.group, 12, TEXT3);
+        g.setPadding(0, dp(1), 0, 0);
+        g.setSingleLine(true); g.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(g);
+        top.addView(col, lpW(0, -2, 1));
+        int known = ccKnown(c.url);
+        if (known != 0) {
+            TextView cc = selo(known == 1 ? "CC" : "sem CC",
+                    known == 1 ? Color.WHITE : SURFACE2,
+                    known == 1 ? Color.BLACK : TEXT3);
+            LinearLayout.LayoutParams ccLp = lp(-2, -2); ccLp.leftMargin = dp(8);
+            top.addView(cc, ccLp);
+        }
+        card.addView(top);
+        if (!c.epgNow.isEmpty()) {
+            TextView prog = tv(c.epgNow, 16, TEXT);
+            prog.setTypeface(null, Typeface.BOLD);
+            prog.setPadding(0, dp(10), 0, 0);
+            prog.setSingleLine(true); prog.setEllipsize(TextUtils.TruncateAt.END);
+            card.addView(prog);
+            TextView when = tv(epgClock(c.epgStart) + "–" + epgClock(c.epgStop)
+                    + (c.epgNext.isEmpty() ? ""
+                            : "  •  A seguir: " + c.epgNext + " · " + epgClock(c.epgNextStart)),
+                    12.5f, TEXT3);
+            when.setPadding(0, dp(2), 0, 0);
+            when.setSingleLine(true); when.setEllipsize(TextUtils.TruncateAt.END);
+            card.addView(when);
+            long now = System.currentTimeMillis();
+            if (c.epgStop > c.epgStart && now >= c.epgStart && now < c.epgStop) {
+                ProgressBar bar = new ProgressBar(this, null,
+                        android.R.attr.progressBarStyleHorizontal);
+                bar.setMax(1000);
+                bar.setProgress((int) (1000L * (now - c.epgStart) / (c.epgStop - c.epgStart)));
+                bar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+                bar.setProgressBackgroundTintList(
+                        android.content.res.ColorStateList.valueOf(SURFACE2));
+                LinearLayout.LayoutParams bp = lp(-1, dp(4)); bp.topMargin = dp(8);
+                card.addView(bar, bp);
+            }
+        }
+        LinearLayout.LayoutParams cp = lp(dp(252), -2);
+        cp.rightMargin = dp(SPACE_DP);
+        card.setLayoutParams(cp);
+        card.setOnClickListener(v -> { goNav(1); selectGuideChannel(c, -1); });
+        loadLogo(img, letter, c.logo);
         return card;
     }
 
@@ -6693,7 +8556,7 @@ public class MainActivity extends Activity {
         guideBox.removeAllViews();
         if (epgRowCount() == 0) {
             TextView t = tv("Sem guia de programação ainda.\n"
-                    + "Cola o link do guia (XMLTV) em Configurações → Guia de programação, "
+                    + "Cola o link do guia (XMLTV) em Ajustes → Listas e guia, "
                     + "ou importa uma lista que traga o guia no cabeçalho. "
                     + "Enquanto isso, a lista mostra os canais normalmente.", 15, MUTED);
             t.setPadding(dp(4), dp(16), dp(4), dp(16));
@@ -6729,7 +8592,7 @@ public class MainActivity extends Activity {
                 int gridW = (int) ((winEnd - winStart) / 60000f * pxPerMin);
                 // cabeçalho de horas
                 LinearLayout head = new LinearLayout(this);
-                TextView corner = tv("Agora " + epgClock(now), 12, ACCENT_SOFT);
+                TextView corner = tv("Agora " + epgClock(now), 12, ACCENT);
                 corner.setTypeface(null, Typeface.BOLD);
                 corner.setGravity(Gravity.CENTER_VERTICAL);
                 head.addView(corner, lp(nameW, dp(28)));
@@ -6761,13 +8624,15 @@ public class MainActivity extends Activity {
                     nm.setMaxLines(2);
                     nm.setEllipsize(TextUtils.TruncateAt.END);
                     nm.setPadding(dp(6), dp(6), dp(6), dp(6));
-                    nm.setBackground(rounded(SURFACE, 8));
-                    nm.setContentDescription("Assistir " + displayName(c));
+                    GradientDrawable nmBg = rounded(CARD, 8);
+                    nmBg.setStroke(dp(1), BORDER);
+                    nm.setBackground(nmBg);
+                    nm.setContentDescription("Selecionar " + displayName(c));
                     final Ch fc = c;
-                    nm.setOnClickListener(v -> play(fc));
+                    nm.setOnClickListener(v -> selectGuideChannel(fc, -1));
                     row.addView(nm, lp(nameW, dp(52)));
                     FrameLayout grid = new FrameLayout(this);
-                    grid.setBackgroundColor(SURFACE);
+                    grid.setBackgroundColor(CARD);
                     if (ps != null && !ps.isEmpty()) {
                         withProg++;
                         for (Object[] pr : ps) {
@@ -6781,7 +8646,7 @@ public class MainActivity extends Activity {
                             blk.setEllipsize(TextUtils.TruncateAt.END);
                             blk.setPadding(dp(6), dp(4), dp(6), dp(4));
                             GradientDrawable bg = rounded(onAir ? SURFACE2 : BG, 8);
-                            bg.setStroke(dp(1), onAir ? ACCENT : SURFACE2);
+                            bg.setStroke(dp(1), onAir ? ACCENT : BORDER);
                             blk.setBackground(bg);
                             final String title = (String) pr[0];
                             final long pst = (Long) pr[1], pen = (Long) pr[2];
@@ -6810,8 +8675,8 @@ public class MainActivity extends Activity {
                 hsv.addView(table);
                 guideBox.addView(hsv, lpW(-1, 0, 1));
                 guideBox.addView(tv(withProg + " de " + chans.size()
-                        + " canais com guia nesta tela • toca no canal pra assistir, "
-                        + "no programa pra ver detalhes", 12, MUTED));
+                        + " canais com guia nesta tela • toca no canal pra ver a prévia, "
+                        + "no programa pra ver detalhes", 12, TEXT3));
                 // rola pra deixar o "agora" visível
                 hsv.post(() -> hsv.scrollTo(Math.max(0,
                         (int) ((now - winStart) / 60000f * pxPerMin) - dp(60)), 0));
@@ -6834,57 +8699,269 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** Detalhe de filme/série (prévia aprovada): capa, meta, assistir,
-     *  minha lista e episódios quando é série. Sem sinopse inventada:
-     *  a lista M3U não traz sinopse, então nada de texto falso. */
+    void trackDialog(Dialog d) {
+        dialogDepth++;
+        d.setOnDismissListener(x -> {
+            dialogDepth = Math.max(0, dialogDepth - 1);
+            pokeControls();
+        });
+    }
+
+    /** Detalhe de filme/série (prévia aprovada): folha inferior com
+     *  backdrop 16:8, véu, fechar circular, selo, título sobre a arte,
+     *  metadados reais (sem sinopse inventada), Assistir/+Minha Lista/TV,
+     *  episódios tocáveis e parecidos do mesmo grupo/tipo. */
     void showDetail(Ch c) {
         classifyInto(c);
+        if (!c.adult) c.adult = isAdultContent(c.name, c.group);
+        if (c.adult && !adultUnlocked) { toast("Esse item fica na área reservada"); return; }
         attachEpg(java.util.Collections.singletonList(c));
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(8), dp(20), dp(4));
+        GradientDrawable sheetBg = new GradientDrawable();
+        sheetBg.setColor(Color.rgb(16, 16, 16));
+        sheetBg.setCornerRadii(new float[]{dp(20), dp(20), dp(20), dp(20), 0, 0, 0, 0});
+        box.setBackground(sheetBg);
+        box.setClipToOutline(true);
+        box.setPadding(0, 0, 0, dp(24));
+        // backdrop 16:8 com véu e título sobre a arte
         FrameLayout art = new FrameLayout(this);
-        art.setBackground(rounded(SURFACE2, CORNER_DP));
+        art.setBackground(rounded(SURFACE2, 0));
         art.setClipToOutline(true);
         TextView letter = tv(displayName(c).isEmpty() ? "?"
-                : displayName(c).substring(0, 1).toUpperCase(Locale.ROOT), 56, ACCENT);
+                : displayName(c).substring(0, 1).toUpperCase(Locale.ROOT), 64, ACCENT);
         letter.setTypeface(null, Typeface.BOLD);
         letter.setGravity(Gravity.CENTER);
         art.addView(letter, new FrameLayout.LayoutParams(-1, -1));
         ImageView img = new ImageView(this);
         img.setScaleType(ImageView.ScaleType.CENTER_CROP);
         art.addView(img, new FrameLayout.LayoutParams(-1, -1));
-        box.addView(art, lp(-1, dp(210)));
+        View veil = new View(this);
+        veil.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.argb(60, 0, 0, 0), Color.TRANSPARENT,
+                          Color.argb(225, 16, 16, 16)}));
+        art.addView(veil, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout artFoot = new LinearLayout(this);
+        artFoot.setOrientation(LinearLayout.VERTICAL);
+        artFoot.setPadding(dp(20), dp(12), dp(20), dp(14));
+        LinearLayout seloRow = new LinearLayout(this);
+        seloRow.addView(selo(typeLabel(c.type), ACCENT, Color.WHITE));
+        if (ccKnown(c.url) == 1) {
+            LinearLayout.LayoutParams ccLp = lp(-2, -2); ccLp.leftMargin = dp(6);
+            seloRow.addView(selo("CC", Color.WHITE, Color.BLACK), ccLp);
+        }
+        if (c.type == TYPE_LIVE) {
+            LinearLayout.LayoutParams lvLp = lp(-2, -2); lvLp.leftMargin = dp(6);
+            seloRow.addView(selo("● AO VIVO", Color.argb(190, 0, 0, 0), Color.WHITE), lvLp);
+        }
+        artFoot.addView(seloRow);
+        TextView title = tv(displayName(c), 26, TEXT);
+        title.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
+        title.setPadding(0, dp(8), 0, 0);
+        title.setMaxLines(2); title.setEllipsize(TextUtils.TruncateAt.END);
+        artFoot.addView(title);
+        art.addView(artFoot, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        ImageButton close = iconBtn(R.drawable.ic_back, "Fechar", 40, false);
+        close.setRotation(-90);
+        close.setContentDescription("Fechar");
+        close.setOnClickListener(v -> dlg.dismiss());
+        FrameLayout.LayoutParams clLp = new FrameLayout.LayoutParams(
+                dp(40), dp(40), Gravity.TOP | Gravity.END);
+        clLp.rightMargin = dp(14); clLp.topMargin = dp(14);
+        art.addView(close, clLp);
+        int artH = Math.round(getResources().getDisplayMetrics().widthPixels / 2f);
+        box.addView(art, lp(-1, artH));
         loadLogo(img, letter, c.logo);
-        TextView meta = tv(typeLabel(c.type)
-                + (c.group != null && !c.group.isEmpty() ? "  •  " + c.group : "")
-                + (c.variants > 1 ? "  •  " + c.variants
-                        + (c.type == TYPE_SERIES ? " episódios" : " fontes") : "")
-                + (c.progPos > 10000 && c.progDur > 0
-                        ? "\nContinuar em " + fmtTime(c.progPos) + " de " + fmtTime(c.progDur) : "")
-                + (!c.epgNow.isEmpty() ? "\nAgora: " + c.epgNow : ""), 14, MUTED);
-        meta.setPadding(0, dp(12), 0, 0);
-        box.addView(meta);
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle(displayName(c))
-                .setView(box)
-                .setPositiveButton(c.type == TYPE_SERIES ? "Ver episódios" : "▶ Assistir",
-                        (d, w) -> {
-                            if (c.type == TYPE_SERIES) {
-                                seriesKey = c.baseKey; seriesName = displayName(c);
-                                selType = 2; navDest = 1;
-                                show(pageChannels); syncChips(); refresh();
-                            } else play(c);
-                        })
-                .setNeutralButton(c.fav ? "★ Na Minha Lista" : "☆ Minha Lista", (d, w) -> {
-                    toggleFav(c);
-                    toast(c.fav ? "Na Minha Lista: " + displayName(c)
-                            : "Removido da Minha Lista");
-                    refresh(); refreshHomeRows(true);
-                })
-                .setNegativeButton("Fechar", null)
-                .create();
+        // metadados reais
+        StringBuilder meta = new StringBuilder(typeLabel(c.type));
+        if (c.group != null && !c.group.isEmpty()) meta.append("  •  ").append(c.group);
+        if (c.variants > 1) meta.append("  •  ").append(c.variants)
+                .append(c.type == TYPE_SERIES ? " episódios" : " fontes");
+        if (c.progPos > 10000 && c.progDur > 0)
+            meta.append("\nContinuar em ").append(fmtTime(c.progPos))
+                .append(" de ").append(fmtTime(c.progDur))
+                .append("  •  faltam ").append(Math.max(1, (c.progDur - c.progPos) / 60000))
+                .append(" min");
+        if (!c.epgNow.isEmpty())
+            meta.append("\nAgora: ").append(c.epgNow)
+                .append(" (").append(epgClock(c.epgStart)).append("–")
+                .append(epgClock(c.epgStop)).append(")");
+        TextView metaTv = tv(meta.toString(), 14, TEXT2);
+        metaTv.setPadding(dp(20), dp(14), dp(20), 0);
+        box.addView(metaTv);
+        // ações pílula
+        LinearLayout acts = new LinearLayout(this);
+        acts.setPadding(dp(20), dp(16), dp(20), 0);
+        Button watch = btn("▶ Assistir", false);
+        watch.setBackground(pillBg(Color.WHITE, 0));
+        watch.setTextColor(Color.BLACK);
+        watch.setTypeface(null, Typeface.BOLD);
+        watch.setOnClickListener(v -> { dlg.dismiss(); playDetailTarget(c); });
+        Button favB = btn(c.fav ? "★ Na Minha Lista" : "+ Minha Lista", false);
+        favB.setOnClickListener(v -> {
+            toggleFav(c);
+            favB.setText(c.fav ? "★ Na Minha Lista" : "+ Minha Lista");
+            toast(c.fav ? "Na Minha Lista" : "Removido da Minha Lista");
+            refresh(); refreshHomeRows(true);
+        });
+        Button tvB = btn("TV", false);
+        tvB.setContentDescription("Transmitir para TV (Chromecast)");
+        tvB.setOnClickListener(v -> { dlg.dismiss(); playDetailTarget(c); castDialog(); });
+        acts.addView(watch, lpW(0, dp(48), 1.2f));
+        LinearLayout.LayoutParams fLp = lpW(0, dp(48), 1.2f); fLp.leftMargin = dp(8);
+        acts.addView(favB, fLp);
+        LinearLayout.LayoutParams tLp = lpW(0, dp(48), 0.6f); tLp.leftMargin = dp(8);
+        acts.addView(tvB, tLp);
+        box.addView(acts);
+        // episódios
+        if (c.type == TYPE_SERIES) {
+            List<Ch> eps = episodesOf(c, 80);
+            if (!eps.isEmpty()) {
+                TextView eh = tv("Episódios", 18, TEXT);
+                eh.setTypeface(null, Typeface.BOLD);
+                eh.setPadding(dp(20), dp(28), dp(20), dp(8));
+                box.addView(eh);
+                for (Ch ep : eps) {
+                    LinearLayout row = new LinearLayout(this);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setBackground(cardBg());
+                    row.setPadding(dp(14), dp(12), dp(14), dp(12));
+                    TextView se = tv("T" + ep.season + " E" + ep.episode, 13, ACCENT_SOFT);
+                    se.setTypeface(null, Typeface.BOLD);
+                    se.setSingleLine(true);
+                    se.setPadding(0, 0, dp(12), 0);
+                    row.addView(se);
+                    LinearLayout col = new LinearLayout(this);
+                    col.setOrientation(LinearLayout.VERTICAL);
+                    TextView en = tv(ep.name, 15, TEXT);
+                    en.setPadding(0, 0, 0, 0);
+                    en.setSingleLine(true); en.setEllipsize(TextUtils.TruncateAt.END);
+                    col.addView(en);
+                    if (ep.progPos > 10000 && ep.progDur > 0) {
+                        TextView em = tv("Continuar em " + fmtTime(ep.progPos)
+                                + "  •  faltam "
+                                + Math.max(1, (ep.progDur - ep.progPos) / 60000) + " min",
+                                12.5f, TEXT3);
+                        em.setPadding(0, dp(2), 0, 0);
+                        col.addView(em);
+                        ProgressBar bar = new ProgressBar(this, null,
+                                android.R.attr.progressBarStyleHorizontal);
+                        bar.setMax(1000);
+                        bar.setProgress((int) (1000L * Math.min(ep.progPos, ep.progDur) / ep.progDur));
+                        bar.setProgressTintList(
+                                android.content.res.ColorStateList.valueOf(ACCENT));
+                        bar.setProgressBackgroundTintList(
+                                android.content.res.ColorStateList.valueOf(SURFACE2));
+                        LinearLayout.LayoutParams bp = lp(-1, dp(4)); bp.topMargin = dp(6);
+                        col.addView(bar, bp);
+                    }
+                    row.addView(col, lpW(0, -2, 1));
+                    TextView playIc = tv("▶", 16, TEXT);
+                    playIc.setPadding(dp(10), 0, 0, 0);
+                    row.addView(playIc);
+                    final Ch fep = ep;
+                    row.setOnClickListener(v -> { dlg.dismiss(); play(fep); });
+                    LinearLayout.LayoutParams rp = lpM(-1, -2, 8);
+                    rp.leftMargin = dp(20); rp.rightMargin = dp(20);
+                    box.addView(row, rp);
+                }
+                if (c.variants > eps.size()) {
+                    TextView more = tv("Mostrando " + eps.size() + " de " + c.variants
+                            + " episódios — usa a busca pra achar os outros.", 13, TEXT3);
+                    more.setPadding(dp(20), dp(10), dp(20), 0);
+                    box.addView(more);
+                }
+            }
+        }
+        // parecidos (mesmo grupo/tipo, mesma área)
+        List<Ch> similar = similarOf(c, 12);
+        if (!similar.isEmpty()) {
+            TextView sh = tv("Parecidos", 18, TEXT);
+            sh.setTypeface(null, Typeface.BOLD);
+            sh.setPadding(dp(20), dp(28), dp(20), dp(12));
+            box.addView(sh);
+            HorizontalScrollView hs = new HorizontalScrollView(this);
+            hs.setHorizontalScrollBarEnabled(false);
+            hs.setClipToPadding(false);
+            hs.setPadding(dp(20), 0, dp(8), 0);
+            LinearLayout strip = new LinearLayout(this);
+            for (Ch o : similar)
+                strip.addView(posterCard(o, v -> { dlg.dismiss(); showDetail(o); }));
+            hs.addView(strip);
+            box.addView(hs);
+        }
+        scroll.addView(box);
+        dlg.setContentView(scroll);
+        Window win = dlg.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                    Color.TRANSPARENT));
+            WindowManager.LayoutParams wp = win.getAttributes();
+            wp.gravity = Gravity.BOTTOM;
+            wp.width = WindowManager.LayoutParams.MATCH_PARENT;
+            wp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.92f);
+            win.setAttributes(wp);
+        }
+        trackDialog(dlg);
         dlg.show();
+    }
+
+    List<Ch> episodesOf(Ch c, int limit) {
+        List<Ch> out = new ArrayList<>();
+        try (Cursor cur = db.rawQuery(
+                "SELECT c.name,c.grp,c.url,c.logo,c.type,COALESCE(p.pos,0),COALESCE(p.dur,0),"
+                + "EXISTS(SELECT 1 FROM favorites f WHERE f.url=c.url),c.base_key,1,"
+                + "COALESCE(c.is_adult,0),c.season,c.episode FROM channels c "
+                + "LEFT JOIN progress p ON p.url=c.url "
+                + "WHERE c.type=2 AND c.base_key=? AND COALESCE(c.is_adult,0)=? "
+                + "ORDER BY c.season,c.episode,c.name LIMIT " + limit,
+                new String[]{c.baseKey, c.adult ? "1" : "0"})) {
+            while (cur.moveToNext()) out.add(homeRow(cur));
+        } catch (Exception e) { log("Detalhe: episódios " + e); }
+        return out;
+    }
+    List<Ch> similarOf(Ch c, int limit) {
+        List<Ch> out = new ArrayList<>();
+        String cols = "SELECT c.name,c.grp,c.url,c.logo,c.type,COALESCE(p.pos,0),COALESCE(p.dur,0),"
+                + "EXISTS(SELECT 1 FROM favorites f WHERE f.url=c.url),c.base_key,COUNT(*),"
+                + "COALESCE(c.is_adult,0),c.season,c.episode FROM channels c "
+                + "LEFT JOIN progress p ON p.url=c.url ";
+        try (Cursor cur = db.rawQuery(cols
+                + "WHERE c.type=? AND c.base_key<>? AND COALESCE(c.is_adult,0)=? AND c.grp=? "
+                + "GROUP BY c.type,c.base_key LIMIT " + limit,
+                new String[]{String.valueOf(c.type), c.baseKey,
+                        c.adult ? "1" : "0", c.group == null ? "" : c.group})) {
+            while (cur.moveToNext()) out.add(homeRow(cur));
+        } catch (Exception ignored) {}
+        if (out.size() < 4) {
+            try (Cursor cur = db.rawQuery(cols
+                    + "WHERE c.type=? AND c.base_key<>? AND COALESCE(c.is_adult,0)=? "
+                    + "GROUP BY c.type,c.base_key LIMIT " + limit,
+                    new String[]{String.valueOf(c.type), c.baseKey, c.adult ? "1" : "0"})) {
+                while (cur.moveToNext() && out.size() < limit) {
+                    Ch o = homeRow(cur);
+                    boolean dup = false;
+                    for (Ch x : out) if (x.baseKey.equals(o.baseKey)) dup = true;
+                    if (!dup) out.add(o);
+                }
+            } catch (Exception ignored) {}
+        }
+        return out;
+    }
+    void playDetailTarget(Ch c) {
+        if (c.type == TYPE_SERIES) {
+            List<Ch> eps = episodesOf(c, 200);
+            Ch target = null;
+            for (Ch ep : eps) if (ep.progPos > 10000) { target = ep; break; }
+            if (target == null && !eps.isEmpty()) target = eps.get(0);
+            if (target != null) { play(target); return; }
+        }
+        play(c);
     }
 
     void refreshHomeRows(boolean force) {
@@ -6893,50 +8970,78 @@ public class MainActivity extends Activity {
         if (!force && now - homeRowsAt < 30000) return;
         homeRowsAt = now;
         new Thread(() -> {
-            List<Object[]> rows = new ArrayList<>(); // {titulo, List<Ch>}
+            List<Ch> cont = new ArrayList<>(), live = new ArrayList<>(), alta = new ArrayList<>();
             try {
-                rows.add(new Object[]{"Continuar assistindo", queryHome(
-                        "SELECT c.name,c.grp,c.url,c.logo,c.type FROM progress p "
-                        + "JOIN channels c ON c.url=p.url WHERE p.pos>10000 "
-                        + "ORDER BY p.ts DESC LIMIT 20")});
-                rows.add(new Object[]{"Filmes", queryHome(
-                        "SELECT name,grp,url,logo,type FROM channels WHERE type=1 "
-                        + "GROUP BY base_key LIMIT 24")});
-                rows.add(new Object[]{"Séries", queryHome(
-                        "SELECT name,grp,url,logo,type FROM channels WHERE type=2 "
-                        + "GROUP BY base_key LIMIT 24")});
-                rows.add(new Object[]{"Ao vivo no Brasil", queryHome(
-                        "SELECT name,grp,url,logo,type FROM channels "
-                        + "WHERE type=0 AND is_br=1 GROUP BY base_key LIMIT 24")});
-                rows.add(new Object[]{"Minha Lista", queryHome(
-                        "SELECT c.name,c.grp,c.url,c.logo,c.type FROM favorites f "
-                        + "JOIN channels c ON c.url=f.url LIMIT 24")});
-            } catch (Exception e) { log("Home fileiras: " + e); }
+                cont = queryHome(HOME_COLS
+                        + "FROM progress p JOIN channels c ON c.url=p.url "
+                        + "WHERE p.pos>10000 AND COALESCE(c.is_adult,0)=0 "
+                        + "ORDER BY p.ts DESC LIMIT 12");
+                // último canal tocado entra no Continuar mesmo sem progresso
+                String lastUrl = prefs.getString("lastUrl", "");
+                if (!lastUrl.isEmpty()) {
+                    boolean already = false;
+                    for (Ch x : cont) if (x.url.equals(lastUrl)) already = true;
+                    if (!already) {
+                        List<Ch> last = queryHome(HOME_COLS
+                                + "FROM channels c LEFT JOIN progress p ON p.url=c.url "
+                                + "WHERE c.url=? AND COALESCE(c.is_adult,0)=0",
+                                new String[]{lastUrl});
+                        if (!last.isEmpty()) cont.add(0, last.get(0));
+                    }
+                }
+                live = queryHome(HOME_COLS
+                        + "FROM channels c LEFT JOIN progress p ON p.url=c.url "
+                        + "WHERE c.type=0 AND COALESCE(c.is_adult,0)=0 "
+                        + "GROUP BY c.type,c.base_key "
+                        + "ORDER BY MAX(c.is_br) DESC, c.base_key LIMIT 6");
+                alta = queryHome(HOME_COLS
+                        + "FROM channels c LEFT JOIN progress p ON p.url=c.url "
+                        + "WHERE c.type IN (1,2) AND COALESCE(c.is_adult,0)=0 "
+                        + "GROUP BY c.type,c.base_key LIMIT 24");
+            } catch (Exception e) { log("Início fileiras: " + e); }
+            attachEpg(cont); attachEpg(live);
+            final List<Ch> contF = cont, liveF = live, altaF = alta;
             runOnUiThread(() -> {
                 if (homeRows == null) return;
                 homeRows.removeAllViews();
-                boolean any = false;
-                for (Object[] r : rows) {
-                    @SuppressWarnings("unchecked")
-                    List<Ch> items = (List<Ch>) r[1];
-                    if (items.isEmpty()) continue;
-                    any = true;
-                    LinearLayout rowBox = posterRow((String) r[0]);
+                if (!contF.isEmpty()) {
+                    LinearLayout rowBox = posterRow("Continuar assistindo");
                     LinearLayout strip = (LinearLayout) rowBox.getTag();
                     strip.removeAllViews();
-                    for (Ch c : items) {
-                        View card = posterCard(displayName(c), c.logo,
-                                c.group, v -> {
-                                    if (c.type == TYPE_LIVE) play(c);
-                                    else showDetail(c);
-                                });
-                        strip.addView(card);
-                    }
+                    for (Ch c : contF) strip.addView(continueCard(c));
                     homeRows.addView(rowBox);
                 }
-                if (!any) homeRows.addView(tv(
-                        "Importa tua lista em Configurações e os pôsteres aparecem aqui.",
-                        14, MUTED));
+                if (!liveF.isEmpty()) {
+                    LinearLayout rowBox = posterRow("Ao vivo agora");
+                    LinearLayout strip = (LinearLayout) rowBox.getTag();
+                    strip.removeAllViews();
+                    for (Ch c : liveF) strip.addView(liveNowCard(c));
+                    homeRows.addView(rowBox);
+                }
+                if (!altaF.isEmpty()) {
+                    LinearLayout rowBox = posterRow("Filmes e séries em alta");
+                    LinearLayout strip = (LinearLayout) rowBox.getTag();
+                    strip.removeAllViews();
+                    for (Ch c : altaF)
+                        strip.addView(posterCard(c, v -> showDetail(c)));
+                    homeRows.addView(rowBox);
+                }
+                if (contF.isEmpty() && liveF.isEmpty() && altaF.isEmpty()) {
+                    LinearLayout empty = new LinearLayout(this);
+                    empty.setOrientation(LinearLayout.VERTICAL);
+                    empty.setBackground(cardBg());
+                    empty.setPadding(dp(20), dp(24), dp(20), dp(20));
+                    TextView et2 = tv("Nenhuma lista por aqui ainda.\n"
+                            + "Adiciona tua lista M3U em Ajustes e os canais, filmes "
+                            + "e séries aparecem aqui.", 15, TEXT2);
+                    et2.setPadding(0, 0, 0, 0);
+                    empty.addView(et2);
+                    Button go = btn("Adicionar minha lista M3U", true);
+                    go.setOnClickListener(v -> goNav(4));
+                    empty.addView(go, lpM(-1, dp(48), 14));
+                    homeRows.addView(empty, lpM(-1, -2, 16));
+                }
+                homeRows.setPadding(0, 0, 0, dp(24));
             });
         }).start();
     }
@@ -6973,6 +9078,7 @@ public class MainActivity extends Activity {
         }
     }
     void maybeAutoRefreshEpg() {
+        if (activeSyncJob != null) return; // listas primeiro; guia na próxima abertura
         if (prefs.getString("epgUrl", "").isEmpty()) return;
         long last = prefs.getLong("epgUpdatedAt", 0);
         if (System.currentTimeMillis() - last < 12L * 60 * 60 * 1000) return;
@@ -7189,16 +9295,291 @@ public class MainActivity extends Activity {
         }
     }
 
-    List<Ch> queryHome(String sql) {
+    static final String HOME_COLS =
+            "SELECT c.name,c.grp,c.url,c.logo,c.type,COALESCE(p.pos,0),COALESCE(p.dur,0),"
+            + "EXISTS(SELECT 1 FROM favorites f WHERE f.url=c.url),c.base_key,"
+            + "(SELECT COUNT(*) FROM channels v WHERE v.type=c.type AND v.base_key=c.base_key),"
+            + "COALESCE(c.is_adult,0),c.season,c.episode ";
+    Ch homeRow(Cursor cur) {
+        Ch c = new Ch(cur.getString(0), cur.getString(1), cur.getString(2));
+        c.logo = cur.getString(3) == null ? "" : cur.getString(3);
+        c.type = cur.getInt(4);
+        c.progPos = cur.getLong(5); c.progDur = cur.getLong(6);
+        c.fav = cur.getInt(7) != 0;
+        c.baseKey = cur.getString(8) == null ? "" : cur.getString(8);
+        c.variants = Math.max(1, cur.getInt(9));
+        c.adult = cur.getInt(10) != 0;
+        c.season = cur.getInt(11); c.episode = cur.getInt(12);
+        return c;
+    }
+    List<Ch> queryHome(String sql) { return queryHome(sql, null); }
+    List<Ch> queryHome(String sql, String[] args) {
         List<Ch> out = new ArrayList<>();
-        try (Cursor cur = db.rawQuery(sql, null)) {
+        try (Cursor cur = db.rawQuery(sql, args)) {
             while (cur.moveToNext()) {
-                Ch c = new Ch(cur.getString(0), cur.getString(1), cur.getString(2));
-                c.logo = cur.getString(3) == null ? "" : cur.getString(3);
-                c.type = cur.getInt(4);
+                Ch c = homeRow(cur);
+                if (!c.adult && isAdultContent(c.name, c.group)) continue;
                 out.add(c);
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) { log("Início: consulta " + e); }
         return out;
     }
+
+    // ---------- v3.22 prévia do Guia ----------
+    void buildGuidePreview() {
+        guidePreviewBox = new LinearLayout(this);
+        guidePreviewBox.setOrientation(LinearLayout.VERTICAL);
+        guidePreviewBox.setBackground(cardBg());
+        guidePreviewBox.setPadding(dp(14), dp(14), dp(14), dp(14));
+        LinearLayout top = new LinearLayout(this);
+        FrameLayout art = new FrameLayout(this);
+        art.setBackground(rounded(SURFACE2, 10));
+        art.setClipToOutline(true);
+        gpLetter = tv("?", 30, ACCENT_SOFT);
+        gpLetter.setTypeface(null, Typeface.BOLD);
+        gpLetter.setGravity(Gravity.CENTER);
+        art.addView(gpLetter, new FrameLayout.LayoutParams(-1, -1));
+        gpImg = new ImageView(this);
+        gpImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        gpImg.setPadding(dp(8), dp(8), dp(8), dp(8));
+        art.addView(gpImg, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout.LayoutParams artLp = lp(dp(96), dp(72));
+        artLp.rightMargin = dp(14);
+        top.addView(art, artLp);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        gpSelo = tv("", 12, ACCENT);
+        gpSelo.setTypeface(null, Typeface.BOLD);
+        gpSelo.setLetterSpacing(0.05f);
+        gpSelo.setPadding(0, 0, 0, 0);
+        gpSelo.setSingleLine(true); gpSelo.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(gpSelo);
+        gpName = tv("", 18, TEXT);
+        gpName.setTypeface(null, Typeface.BOLD);
+        gpName.setPadding(0, dp(2), 0, 0);
+        gpName.setSingleLine(true); gpName.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(gpName);
+        gpProg = tv("", 16, TEXT);
+        gpProg.setTypeface(null, Typeface.BOLD);
+        gpProg.setPadding(0, dp(4), 0, 0);
+        gpProg.setMaxLines(2); gpProg.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(gpProg);
+        gpWhen = tv("", 13, TEXT2);
+        gpWhen.setPadding(0, dp(2), 0, 0);
+        gpWhen.setSingleLine(true); gpWhen.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(gpWhen);
+        top.addView(col, lpW(0, -2, 1));
+        guidePreviewBox.addView(top);
+        gpBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        gpBar.setMax(1000);
+        gpBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        gpBar.setProgressBackgroundTintList(
+                android.content.res.ColorStateList.valueOf(SURFACE2));
+        LinearLayout.LayoutParams barLp = lp(-1, dp(4)); barLp.topMargin = dp(10);
+        guidePreviewBox.addView(gpBar, barLp);
+        LinearLayout acts = new LinearLayout(this);
+        gpWatchBtn = btn("▶ Assistir", false);
+        gpWatchBtn.setBackground(pillBg(Color.WHITE, 0));
+        gpWatchBtn.setTextColor(Color.BLACK);
+        gpWatchBtn.setTypeface(null, Typeface.BOLD);
+        gpWatchBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 14);
+        gpWatchBtn.setOnClickListener(v -> {
+            if (guidePreviewCh != null) play(guidePreviewCh, guidePreviewPos);
+        });
+        gpFavBtn = btn("Favoritar", false);
+        gpFavBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 14);
+        gpFavBtn.setOnClickListener(v -> {
+            if (guidePreviewCh == null) return;
+            toggleFav(guidePreviewCh);
+            toast(guidePreviewCh.fav ? "Na Minha Lista" : "Removido da Minha Lista");
+            updateGuidePreview();
+            refresh();
+        });
+        gpLiveBtn = btn("Pausar ao vivo", false);
+        gpLiveBtn.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 14);
+        gpLiveBtn.setOnClickListener(v -> {
+            if (isCasting()) { remoteToggle(); updateGuidePreview(); return; }
+            if (player == null || currentCh == null) return;
+            if (player.isPlaying()) player.pause();
+            else { player.seekToDefaultPosition(); player.play(); }
+            handler.postDelayed(this::updateGuidePreview, 400);
+        });
+        for (Button b : new Button[]{gpWatchBtn, gpFavBtn, gpLiveBtn}) {
+            b.setSingleLine(false);
+            b.setEllipsize(null);
+        }
+        acts.addView(gpWatchBtn, lpW(0, dp(48), 1.1f));
+        LinearLayout.LayoutParams gfLp = lpW(0, dp(48), 1); gfLp.leftMargin = dp(8);
+        acts.addView(gpFavBtn, gfLp);
+        LinearLayout.LayoutParams glLp = lpW(0, dp(48), 1.1f); glLp.leftMargin = dp(8);
+        acts.addView(gpLiveBtn, glLp);
+        guidePreviewBox.addView(acts, lpM(-1, -2, 12));
+        guidePreviewBox.setVisibility(View.GONE);
+    }
+    void selectGuideChannel(Ch c, int pos) {
+        guidePreviewCh = c;
+        guidePreviewPos = pos;
+        attachEpg(java.util.Collections.singletonList(c));
+        updateGuidePreview();
+        if (guidePreviewBox != null) guidePreviewBox.setVisibility(View.VISIBLE);
+        if (channelAdapter != null) { pageCache.clear(); channelAdapter.notifyDataSetChanged(); }
+    }
+    void updateGuidePreviewVisibility() {
+        if (guidePreviewBox == null) return;
+        boolean show = navDest == 1 && !adultMode && seriesKey == null;
+        if (!show) { guidePreviewBox.setVisibility(View.GONE); return; }
+        if (guidePreviewCh == null || guidePreviewCh.adult) {
+            Ch first = null;
+            if (currentCh != null && currentCh.type == TYPE_LIVE && !currentCh.adult)
+                first = currentCh;
+            else {
+                List<Ch> rows = queryChannels(
+                        whereFor(group, brOnly, favOnly, signalOnly,
+                                search == null ? "" : Ch.norm(search.getText().toString().trim()),
+                                0, null), 1, 0, true);
+                if (!rows.isEmpty()) first = rows.get(0);
+            }
+            if (first != null) {
+                guidePreviewCh = first; guidePreviewPos = -1;
+                attachEpg(java.util.Collections.singletonList(first));
+            }
+        }
+        guidePreviewBox.setVisibility(guidePreviewCh == null ? View.GONE : View.VISIBLE);
+        if (guidePreviewCh != null) updateGuidePreview();
+    }
+    void updateGuidePreview() {
+        Ch c = guidePreviewCh;
+        if (c == null || gpName == null) return;
+        String seloTxt = "● AO VIVO";
+        int known = ccKnown(c.url);
+        if (known == 1) seloTxt += "   CC";
+        else if (known == -1) seloTxt += "   sem CC";
+        if (qualityRank(c) >= 2 && Ch.norm(c.name).matches(".*\b(hd|fhd|1080|720|4k|uhd)\b.*"))
+            seloTxt += qualityRank(c) == 4 ? "   4K" : "   HD";
+        gpSelo.setText(seloTxt);
+        gpName.setText(displayName(c));
+        gpProg.setText(c.epgNow.isEmpty() ? displayName(c) : c.epgNow);
+        String when = c.group == null ? "" : c.group;
+        if (!c.epgNow.isEmpty()) {
+            when = epgClock(c.epgStart) + "–" + epgClock(c.epgStop);
+            if (!c.epgNext.isEmpty())
+                when += "  •  A seguir: " + c.epgNext + " · " + epgClock(c.epgNextStart);
+        }
+        gpWhen.setText(when);
+        long now = System.currentTimeMillis();
+        boolean barOn = c.epgStop > c.epgStart && now >= c.epgStart && now < c.epgStop;
+        gpBar.setVisibility(barOn ? View.VISIBLE : View.GONE);
+        if (barOn) gpBar.setProgress((int) (1000L * (now - c.epgStart) / (c.epgStop - c.epgStart)));
+        gpFavBtn.setText(c.fav ? "★ Favoritado" : "Favoritar");
+        boolean isCurrent = currentCh != null && c.url.equals(currentCh.url);
+        boolean playing = isCasting() ? remotePlaying()
+                : player != null && player.isPlaying();
+        gpLiveBtn.setVisibility(isCurrent ? View.VISIBLE : View.GONE);
+        gpLiveBtn.setText(playing ? "Pausar ao vivo" : "Voltar ao ao vivo");
+        gpLetter.setText(displayName(c).isEmpty() ? "?"
+                : displayName(c).substring(0, 1).toUpperCase(Locale.ROOT));
+        loadLogo(gpImg, gpLetter, c.logo);
+    }
+
+    // ---------- v3.22 área reservada + PIN opcional ----------
+    String pinHash(String pin) {
+        try {
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(("lumetv-reservada:" + pin).getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format(Locale.ROOT, "%02x", b));
+            return sb.toString();
+        } catch (Exception e) { return ""; }
+    }
+    void openReserved() {
+        String hash = prefs.getString("adultPinHash", "");
+        if (hash.isEmpty() || adultUnlocked) { enterReserved(); return; }
+        pinPrompt("Área reservada", "Digita teu PIN pra entrar.", pin -> {
+            if (pinHash(pin).equals(hash)) enterReserved();
+            else toast("PIN errado");
+        });
+    }
+    void enterReserved() {
+        adultUnlocked = true;
+        adultMode = true;
+        navDest = 3;
+        favOnly = false; selType = -1; seriesKey = null; seriesName = null;
+        group = "Todos"; brOnly = false; signalOnly = false;
+        if (search != null) search.setText("");
+        show(pageChannels);
+        syncChips();
+        refresh();
+        log("Área reservada: aberta");
+    }
+    void exitReserved(boolean lock) {
+        adultMode = false;
+        if (lock) {
+            adultUnlocked = false;
+            if (currentCh != null && currentCh.adult) stopPlayback(true);
+        }
+        navDest = 3;
+        favOnly = true; selType = -1; seriesKey = null; seriesName = null;
+        show(pageChannels);
+        syncChips();
+        refresh();
+        log("Área reservada: " + (lock ? "bloqueada" : "fechada (sessão mantida)"));
+    }
+    interface PinCallback { void onPin(String pin); }
+    void pinPrompt(String title, String msg, PinCallback cb) {
+        EditText in = et("PIN");
+        in.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        in.setSingleLine(true);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(4));
+        box.addView(tv(msg, 14, TEXT2));
+        box.addView(in, lpM(-1, dp(52), 8));
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(title).setView(box)
+                .setPositiveButton("Confirmar", (d, w) -> cb.onPin(in.getText().toString().trim()))
+                .setNegativeButton("Cancelar", null).create();
+        trackDialog(dlg);
+        dlg.show();
+    }
+    void managePin() {
+        String hash = prefs.getString("adultPinHash", "");
+        if (hash.isEmpty()) {
+            pinPrompt("Definir PIN", "PIN de 4 a 8 números pra área reservada.", pin -> {
+                if (!pin.matches("\\d{4,8}")) { toast("PIN precisa ter 4 a 8 números"); return; }
+                pinPrompt("Confirmar PIN", "Digita o PIN de novo.", pin2 -> {
+                    if (!pin.equals(pin2)) { toast("Os PINs não batem"); return; }
+                    prefs.edit().putString("adultPinHash", pinHash(pin)).apply();
+                    adultUnlocked = true;
+                    toast("PIN definido");
+                    log("Área reservada: PIN definido");
+                });
+            });
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("PIN da área reservada")
+                .setItems(new String[]{"Alterar PIN", "Remover PIN"}, (d, w) -> {
+                    pinPrompt("PIN atual", "Digita o PIN atual pra continuar.", pin -> {
+                        if (!pinHash(pin).equals(hash)) { toast("PIN errado"); return; }
+                        if (w == 1) {
+                            prefs.edit().remove("adultPinHash").apply();
+                            toast("PIN removido");
+                            log("Área reservada: PIN removido");
+                        } else {
+                            pinPrompt("Novo PIN", "PIN de 4 a 8 números.", np -> {
+                                if (!np.matches("\\d{4,8}")) {
+                                    toast("PIN precisa ter 4 a 8 números"); return;
+                                }
+                                pinPrompt("Confirmar PIN", "Digita o novo PIN de novo.", np2 -> {
+                                    if (!np.equals(np2)) { toast("Os PINs não batem"); return; }
+                                    prefs.edit().putString("adultPinHash", pinHash(np)).apply();
+                                    toast("PIN alterado");
+                                    log("Área reservada: PIN alterado");
+                                });
+                            });
+                        }
+                    });
+                }).show();
+    }
+
 }

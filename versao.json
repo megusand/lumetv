@@ -1,6 +1,6 @@
 {
   "apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64",
-  "notes": "v3.18 Guia de programacao (EPG/XMLTV): cola o link do guia em Configuracoes (ou ele entra sozinho se a lista trouxer url-tvg) e os canais ao vivo mostram Agora/A seguir com barra de progresso. Layout estilo guia de TV, preto/branco/vermelho mantido.",
-  "versionCode": 32,
-  "versionName": "3.18"
+  "notes": "v3.19 Provedores organizados (nome, ligar/desligar, atualizar um por um), backup JSON exportar/importar (provedores, favoritos, progresso), timeshift no ao vivo com janela (barra + voltar ao vivo) e legenda externa na TV pelo Chromecast servida do celular na rede local.",
+  "versionCode": 33,
+  "versionName": "3.19"
 }

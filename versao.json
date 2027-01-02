@@ -1,6 +1,6 @@
 {
   "apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64",
-  "notes": "v3.22 Design completo da prévia aprovada em todas as telas (Início com hero e fileiras, Guia com prévia do canal, Filmes em pôsteres, Minha Lista, Ajustes agrupados, detalhe em folha inferior), área reservada discreta (+18) com PIN opcional fora do resto do app, e player com toque pra mostrar/esconder controles, sumir sozinho, zoom por pinça/arrasto e duplo toque.",
-  "versionCode": 36,
-  "versionName": "3.22"
+  "notes": "v3.23 Ajustes dos prints: topo do Início e prévia do Guia encolhem ao deslizar pra baixo e só voltam grandes tocando neles (deslizar pra cima não expande); série sempre abre o detalhe com episódios por temporada (inclusive na aba Filmes e no Continuar), botão próximo episódio no player; sem toast de -10s/+10s; controles do player somem de verdade (toque único e sozinhos em ~3,5s; corrigido o tick que renovava o prazo); Ajustes em categorias minimizadas por padrão, tocar expande.",
+  "versionCode": 37,
+  "versionName": "3.23"
 }

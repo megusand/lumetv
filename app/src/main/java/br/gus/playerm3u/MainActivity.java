@@ -16,6 +16,8 @@ import android.app.PictureInPictureParams;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.util.Rational;
+import android.util.Xml;
+import org.xmlpull.v1.XmlPullParser;
 import org.json.*;
 import java.io.*;
 import java.net.*;
@@ -55,8 +57,8 @@ import com.google.android.gms.common.images.WebImage;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.17";
-    static final int VERSION_CODE = 31;
+    static final String VERSION = "3.18";
+    static final int VERSION_CODE = 32;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -83,7 +85,8 @@ public class MainActivity extends Activity {
     static final int BASE_FONT_SP = 16;
 
     static class Ch {
-        String name, group, url, lang = "", country = "", logo = "", searchKey = "";
+        String name, group, url, lang = "", country = "", logo = "", searchKey = "", tvgId = "";
+        String epgNow = "", epgNext = ""; long epgStart = 0, epgStop = 0, epgNextStart = 0;
         int health = 0; // 0=não testado, 1=com sinal, 2=sem sinal
         int type = 0; // 0=ao vivo 1=filme 2=série
         String baseKey = "";
@@ -184,6 +187,7 @@ public class MainActivity extends Activity {
         boolean hlsStream;
         long bytes;
         String firstContent = "";
+        String epgUrl = "";
     }
 
     /**
@@ -449,6 +453,7 @@ public class MainActivity extends Activity {
 
     LinearLayout root, content, pageChannels, pageInsert, pagePlayer, pageLogs;
     Button refreshListsBtn; TextView savedListsStatus; boolean refreshingLists=false;
+    EditText epgUrlIn; TextView epgStatus; Button epgRefreshBtn; boolean refreshingEpg=false; long epgCount=-1;
     ScrollView homeRowsScroll; LinearLayout homeRows; long homeRowsAt = 0;
     Button tabPlayer, tabChannels, tabInsert, tabLogs, tabLive, tabMyList;
     int navDest = 1; // v3.6: 0 Home 1 Biblioteca 2 Ao vivo 3 Minha Lista 4 Configurações
@@ -752,6 +757,7 @@ public class MainActivity extends Activity {
         // v3.10: Cast NÃO inicia na abertura (quebrou a v3.9); só ao tocar no botão Cast
         try { checkUpdates(false); } catch (Exception e) { log("Abertura: checagem de atualização falhou: " + e); }
         try { maybeAutoRefreshLists(); } catch (Exception e) { log("Abertura: listas salvas falhou: " + e); }
+        try { maybeAutoRefreshEpg(); } catch (Exception e) { log("Abertura: EPG falhou: " + e); }
     }
 
     /** v3.6: navegação nas 5 seções; cada destino configura o filtro
@@ -783,9 +789,12 @@ public class MainActivity extends Activity {
             if (tabs[i] == null) continue;
             boolean sel = i == navDest && p != pageLogs;
             // selecionado: texto branco + sublinhado vermelho (sem oval gigante)
+            // v3.18: destino ativo em pílula discreta com borda vermelha
+            // (inspirado na navegação de TV do StreamVault, sem copiar asset)
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.TRANSPARENT);
-            if (sel) bg.setStroke(0, Color.TRANSPARENT);
+            bg.setColor(sel ? SURFACE2 : Color.TRANSPARENT);
+            bg.setCornerRadius(dp(CORNER_DP));
+            if (sel) bg.setStroke(dp(1), ACCENT);
             tabs[i].setBackground(bg);
             tabs[i].setTextColor(sel ? TEXT : MUTED);
             tabs[i].setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
@@ -2686,6 +2695,11 @@ public class MainActivity extends Activity {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_ch_grp_type ON channels(grp, type)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_ch_br_type ON channels(is_br, type)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_ch_name ON channels(name)");
+        // v3.18 EPG (XMLTV): tvg-id do canal + programas por chave
+        // normalizada (tvg-id ou nome). Só o que o usuário configurar.
+        addColumnIfMissing("channels", "tvg_id", "TEXT DEFAULT ''");
+        db.execSQL("CREATE TABLE IF NOT EXISTS epg(key TEXT, title TEXT, start_ms INTEGER, stop_ms INTEGER)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_epg_key_start ON epg(key, start_ms)");
         try { db.execSQL("PRAGMA optimize"); } catch (Exception ignored) {}
         totalChannels = dbCount("SELECT COUNT(*) FROM channels", null);
         backfillTypesAsync();
@@ -2852,7 +2866,7 @@ public class MainActivity extends Activity {
                 + "EXISTS(SELECT 1 FROM favorites f WHERE f.url=c.url),"
                 + "c.type,c.base_key,c.season,c.episode,"
                 + (grouped ? "COUNT(*)" : "1") + ","
-                + "COALESCE(p.pos,0),COALESCE(p.dur,0) "
+                + "COALESCE(p.pos,0),COALESCE(p.dur,0),MAX(COALESCE(c.tvg_id,'')) "
                 + "FROM channels c LEFT JOIN health h ON h.url=c.url "
                 + "LEFT JOIN progress p ON p.url=c.url WHERE " + w.sql
                 + (grouped ? " GROUP BY " + GROUP_KEY : "")
@@ -2874,11 +2888,13 @@ public class MainActivity extends Activity {
                 c.season = cur.getInt(11); c.episode = cur.getInt(12);
                 c.variants = cur.getInt(13);
                 c.progPos = cur.getLong(14); c.progDur = cur.getLong(15);
+                c.tvgId = cur.getString(16) == null ? "" : cur.getString(16);
                 if (c.type == TYPE_SERIES && seriesKey == null)
                     c.name = seriesTitle(c.name);
                 out.add(c);
             }
         } catch (Exception e) { log("Banco: erro ao listar canais: " + e); }
+        attachEpg(out);
         return out;
     }
 
@@ -2900,7 +2916,7 @@ public class MainActivity extends Activity {
         List<Ch> out = new ArrayList<>();
         if (c.baseKey == null || c.baseKey.isEmpty()) { out.add(c); return out; }
         try (Cursor cur = db.rawQuery(
-                "SELECT c.name,c.grp,c.url,c.lang,c.country,c.logo,COALESCE(h.health,0) "
+                "SELECT c.name,c.grp,c.url,c.lang,c.country,c.logo,COALESCE(h.health,0),COALESCE(c.tvg_id,'') "
                 + "FROM channels c LEFT JOIN health h ON h.url=c.url "
                 + "WHERE c.type=? AND c.base_key=? "
                 // v3.4: HLS (.m3u8) antes de .ts progressivo — segmentado
@@ -2914,6 +2930,7 @@ public class MainActivity extends Activity {
                 v.country = cur.getString(4) == null ? "" : cur.getString(4);
                 v.logo = cur.getString(5) == null ? "" : cur.getString(5);
                 v.health = cur.getInt(6);
+                v.tvgId = cur.getString(7) == null ? "" : cur.getString(7);
                 v.type = c.type; v.baseKey = c.baseKey;
                 out.add(v);
             }
@@ -2971,8 +2988,8 @@ public class MainActivity extends Activity {
             this.replace = replace;
             this.nameFilter = nameFilter;
             ins = db.compileStatement("INSERT OR IGNORE INTO channels"
-                    + "(url,name,grp,lang,country,logo,search_key,is_br,type,base_key,season,episode)"
-                    + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+                    + "(url,name,grp,lang,country,logo,search_key,is_br,type,base_key,season,episode,tvg_id)"
+                    + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
             upd = db.compileStatement("UPDATE channels SET "
                     + "name=CASE WHEN ?<>'' AND ? NOT LIKE 'Canal %' THEN ? ELSE name END,"
                     + "grp=CASE WHEN ?<>'' AND ?<>'Sem grupo' THEN ? ELSE grp END,"
@@ -2980,7 +2997,8 @@ public class MainActivity extends Activity {
                     + "country=CASE WHEN ?<>'' THEN ? ELSE country END,"
                     + "logo=CASE WHEN ?<>'' THEN ? ELSE logo END,"
                     + "search_key=CASE WHEN length(?)>length(search_key) THEN ? ELSE search_key END, "
-                    + "is_br=MAX(is_br,?), type=?, base_key=?, season=?, episode=? WHERE url=?");
+                    + "is_br=MAX(is_br,?), type=?, base_key=?, season=?, episode=?,"
+                    + "tvg_id=CASE WHEN ?<>'' THEN ? ELSE tvg_id END WHERE url=?");
         }
         void ensureTx() {
             if (!inTx) { db.beginTransaction(); inTx = true; }
@@ -3016,6 +3034,7 @@ public class MainActivity extends Activity {
             ins.bindString(10, c.baseKey);
             ins.bindLong(11, c.season);
             ins.bindLong(12, c.episode);
+            ins.bindString(13, c.tvgId == null ? "" : c.tvgId);
             long row = ins.executeInsert();
             parsed++;
             boolean isNew = row != -1;
@@ -3033,7 +3052,10 @@ public class MainActivity extends Activity {
                 upd.bindString(17, c.baseKey);
                 upd.bindLong(18, c.season);
                 upd.bindLong(19, c.episode);
-                upd.bindString(20, c.url.trim());
+                String tid = c.tvgId == null ? "" : c.tvgId;
+                upd.bindString(20, tid);
+                upd.bindString(21, tid);
+                upd.bindString(22, c.url.trim());
                 upd.executeUpdateDelete();
             }
             if (++batch >= 2000) commitBatch();
@@ -3606,6 +3628,49 @@ public class MainActivity extends Activity {
         pageInsert.addView(updateBtn, lpM(-1, -2, 18));
         updateStatus = tv("Versão instalada: " + VERSION, 15, MUTED);
         pageInsert.addView(updateStatus);
+
+        // v3.18 Guia de programação (EPG/XMLTV) — fonte do usuário
+        LinearLayout epgCard = new LinearLayout(this);
+        epgCard.setOrientation(LinearLayout.VERTICAL);
+        epgCard.setBackground(rounded(SURFACE, CORNER_DP));
+        epgCard.setPadding(dp(14), dp(12), dp(14), dp(14));
+        TextView epgH = tv("Guia de programação (EPG)", 19, TEXT);
+        epgH.setTypeface(null, Typeface.BOLD);
+        epgCard.addView(epgH);
+        epgCard.addView(tv("Cola o link XMLTV do teu provedor (pode ser .xml ou .xml.gz). "
+                + "O app mostra o que está passando agora e a seguir nos canais ao vivo, "
+                + "casando pelo tvg-id da lista ou pelo nome do canal. "
+                + "Se a lista já trouxer o guia no cabeçalho, ele entra sozinho. "
+                + "Nenhum guia vem embutido.", 15, MUTED));
+        epgUrlIn = et("https://…/guia.xml ou guia.xml.gz");
+        epgUrlIn.setSingleLine(false);
+        epgUrlIn.setMinLines(2);
+        epgUrlIn.setInputType(InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        epgUrlIn.setText(prefs.getString("epgUrl", ""));
+        epgCard.addView(epgUrlIn, lpM(-1, -2, 8));
+        epgRefreshBtn = btn("Salvar e atualizar guia", true);
+        epgRefreshBtn.setOnClickListener(v -> {
+            String u = epgUrlIn.getText().toString().trim();
+            prefs.edit().putString("epgUrl", u).apply();
+            if (u.isEmpty()) { updateEpgUi(); toast("Cola o link do guia primeiro"); return; }
+            refreshEpg(true);
+        });
+        epgCard.addView(epgRefreshBtn, lpM(-1, -2, 8));
+        Button epgClearBtn = btn("Remover guia", false);
+        epgClearBtn.setOnClickListener(v -> {
+            prefs.edit().remove("epgUrl").remove("epgUpdatedAt").apply();
+            epgUrlIn.setText("");
+            new Thread(() -> { try { db.delete("epg", null, null); } catch (Exception ignored) {}
+                epgCount = 0;
+                runOnUiThread(() -> { updateEpgUi(); refresh(); }); }).start();
+            log("EPG: guia removido pelo usuário");
+            toast("Guia removido");
+        });
+        epgCard.addView(epgClearBtn, lpM(-1, -2, 8));
+        epgStatus = tv("", 14, MUTED);
+        epgCard.addView(epgStatus, lpM(-1, -2, 6));
+        pageInsert.addView(epgCard, lpM(-1, -2, 18));
+        updateEpgUi();
 
         TextView sysH = tv("Sistema", 19, TEXT);
         sysH.setTypeface(null, Typeface.BOLD);
@@ -4215,7 +4280,7 @@ public class MainActivity extends Activity {
     static ParseResult parseReader(BufferedReader br, ProgressCb cb,
                                    ChannelSink sink) throws IOException {
         ParseResult r = new ParseResult();
-        String name = null, grp = "Sem grupo", extGrp = null, lang = "", country = "", logo = "";
+        String name = null, grp = "Sem grupo", extGrp = null, lang = "", country = "", logo = "", tvgId = "";
         boolean pendingVariant = false, sawTargetDuration = false;
         Set<String> groups = new HashSet<>();
         String raw;
@@ -4231,7 +4296,12 @@ public class MainActivity extends Activity {
             if (r.firstContent.isEmpty())
                 r.firstContent = l.length() > 90 ? l.substring(0, 90) + "…" : l;
             String low = l.toLowerCase();
-            if (low.startsWith("#extinf")) {
+            if (low.startsWith("#extm3u")) {
+                String eu = attr(l, "url-tvg");
+                if (eu == null || eu.isEmpty()) eu = attr(l, "x-tvg-url");
+                if (eu == null || eu.isEmpty()) eu = attr(l, "tvg-url");
+                if (eu != null && !eu.isEmpty()) r.epgUrl = eu.trim();
+            } else if (low.startsWith("#extinf")) {
                 r.extinf++;
                 grp = attr(l, "group-title");
                 if (grp == null || grp.isEmpty()) grp = extGrp != null ? extGrp : "Sem grupo";
@@ -4241,6 +4311,8 @@ public class MainActivity extends Activity {
                 country = ct == null ? "" : ct;
                 String lg2 = attr(l, "tvg-logo");
                 logo = lg2 == null ? "" : lg2;
+                String ti = attr(l, "tvg-id");
+                tvgId = ti == null ? "" : ti;
                 name = extinfName(l);
                 if (name == null || name.isEmpty()) name = attr(l, "tvg-name");
                 if (name == null || name.isEmpty()) name = "Canal " + (r.parsed + 1);
@@ -4268,12 +4340,12 @@ public class MainActivity extends Activity {
                 String n = name;
                 if (n == null) n = guessName(l, r.parsed + 1);
                 Ch ch = new Ch(n, grp, url);
-                ch.lang = lang; ch.country = country; ch.logo = logo;
+                ch.lang = lang; ch.country = country; ch.logo = logo; ch.tvgId = tvgId;
                 int sinkResult = sink.onChannel(ch);
                 if (sinkResult == 0) r.duplicates++;
                 r.parsed++;
                 groups.add(grp);
-                lang = ""; country = ""; logo = "";
+                lang = ""; country = ""; logo = ""; tvgId = "";
                 name = null;
                 grp = extGrp != null ? extGrp : "Sem grupo";
             } else {
@@ -4343,6 +4415,14 @@ public class MainActivity extends Activity {
             log("Importar: falhou, 0 canais via " + source + "; lista anterior mantida (" + totalChannels + ")");
             refresh();
             return;
+        }
+        if (r != null && r.epgUrl != null && !r.epgUrl.isEmpty()
+                && !r.epgUrl.equals(prefs.getString("epgUrl", ""))) {
+            prefs.edit().putString("epgUrl", r.epgUrl).apply();
+            if (epgUrlIn != null) epgUrlIn.setText(r.epgUrl);
+            log("EPG: guia indicado no cabeçalho da lista guardado: " + maskUrl(r.epgUrl));
+            updateEpgUi();
+            refreshEpg(false);
         }
         group = "Todos"; favOnly = false; brOnly = false; signalOnly = false;
         groupBarSignature = ""; invalidateCounts();
@@ -4545,7 +4625,7 @@ public class MainActivity extends Activity {
                     boolean poster = seriesKey == null
                             && (selType == 1 || selType == 2 || selType == 3);
                     if (v instanceof LinearLayout && v.getTag() instanceof Object[]
-                            && ((Object[]) v.getTag()).length > 7
+                            && ((Object[]) v.getTag()).length > 9
                             && ((Boolean) ((Object[]) v.getTag())[7]) == poster) {
                         row = (LinearLayout) v;
                         h = (Object[]) v.getTag();
@@ -4593,7 +4673,7 @@ public class MainActivity extends Activity {
                         badge.setMaxLines(2);
                         badge.setEllipsize(TextUtils.TruncateAt.END);
                         row.addView(n); row.addView(g); row.addView(badge);
-                        h = new Object[]{n, g, badge, star, img, letter, check, true};
+                        h = new Object[]{n, g, badge, star, img, letter, check, true, null, null};
                         row.setTag(h);
                     } else {
                         row = new LinearLayout(MainActivity.this);
@@ -4631,6 +4711,24 @@ public class MainActivity extends Activity {
                         badge.setPadding(0, dp(3), 0, 0);
                         col.addView(n);
                         col.addView(g);
+                        // v3.18 linha de guia estilo TV: agora (destaque),
+                        // barra de progresso do programa e a seguir
+                        TextView epgNow = tv("", 14, TEXT);
+                        epgNow.setPadding(0, dp(3), 0, 0);
+                        epgNow.setSingleLine(true);
+                        epgNow.setEllipsize(TextUtils.TruncateAt.END);
+                        epgNow.setVisibility(View.GONE);
+                        col.addView(epgNow);
+                        ProgressBar epgBar = new ProgressBar(MainActivity.this, null,
+                                android.R.attr.progressBarStyleHorizontal);
+                        epgBar.setMax(1000);
+                        epgBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+                        epgBar.setProgressBackgroundTintList(
+                                android.content.res.ColorStateList.valueOf(SURFACE2));
+                        epgBar.setVisibility(View.GONE);
+                        LinearLayout.LayoutParams barLp = lp(-1, dp(4));
+                        barLp.topMargin = dp(4); barLp.bottomMargin = dp(2);
+                        col.addView(epgBar, barLp);
                         col.addView(badge);
                         row.addView(col, lpW(0, -2, 1));
                         CheckBox check = new CheckBox(MainActivity.this);
@@ -4643,7 +4741,7 @@ public class MainActivity extends Activity {
                         star.setPadding(dp(10), dp(8), dp(4), dp(8));
                         star.setContentDescription("Favoritar");
                         row.addView(star);
-                        h = new Object[]{n, g, badge, star, img, letter, check, false};
+                        h = new Object[]{n, g, badge, star, img, letter, check, false, epgNow, epgBar};
                         row.setTag(h);
                     }
                     TextView n = (TextView) h[0], g = (TextView) h[1], badge = (TextView) h[2];
@@ -4653,7 +4751,10 @@ public class MainActivity extends Activity {
                     CheckBox check = (CheckBox) h[6];
                     check.setVisibility(selectMode ? View.VISIBLE : View.GONE);
                     check.setChecked(isSelected(c.url));
-                    row.setBackground(rounded(selectMode && isSelected(c.url) ? SURFACE2 : SURFACE, 8));
+                    GradientDrawable rowBg = rounded(
+                            selectMode && isSelected(c.url) ? SURFACE2 : SURFACE, CORNER_DP);
+                    rowBg.setStroke(dp(1), SURFACE2);
+                    row.setBackground(rowBg);
                     n.setText(displayName(c));
                     String meta = c.group;
                     if (!c.lang.isEmpty()) meta += "  •  " + c.lang;
@@ -4680,6 +4781,35 @@ public class MainActivity extends Activity {
                         badgeTxt += " • " + c.variants + " fontes/qualidades";
                     badge.setText(badgeTxt);
                     badge.setTextColor(badgeColor);
+                    TextView epgNowTv = (TextView) h[8];
+                    ProgressBar epgBarPb = (ProgressBar) h[9];
+                    if (epgNowTv != null && c.type == TYPE_LIVE
+                            && (!c.epgNow.isEmpty() || !c.epgNext.isEmpty())) {
+                        StringBuilder eb = new StringBuilder();
+                        if (!c.epgNow.isEmpty())
+                            eb.append("Agora ").append(epgClock(c.epgStart))
+                              .append("–").append(epgClock(c.epgStop))
+                              .append("  ").append(c.epgNow);
+                        if (!c.epgNext.isEmpty()) {
+                            if (eb.length() > 0) eb.append("\n");
+                            eb.append("A seguir ").append(epgClock(c.epgNextStart))
+                              .append("  ").append(c.epgNext);
+                        }
+                        epgNowTv.setText(eb.toString());
+                        epgNowTv.setSingleLine(false);
+                        epgNowTv.setMaxLines(2);
+                        epgNowTv.setVisibility(View.VISIBLE);
+                        long nowMs = System.currentTimeMillis();
+                        if (epgBarPb != null && c.epgStop > c.epgStart
+                                && nowMs >= c.epgStart && nowMs < c.epgStop) {
+                            epgBarPb.setProgress((int) (1000L * (nowMs - c.epgStart)
+                                    / (c.epgStop - c.epgStart)));
+                            epgBarPb.setVisibility(View.VISIBLE);
+                        } else if (epgBarPb != null) epgBarPb.setVisibility(View.GONE);
+                    } else {
+                        if (epgNowTv != null) epgNowTv.setVisibility(View.GONE);
+                        if (epgBarPb != null) epgBarPb.setVisibility(View.GONE);
+                    }
                     star.setText(c.fav ? "\u2605" : "\u2606");
                     star.setTextColor(c.fav ? ACCENT : MUTED);
                     final Ch fc = c;
@@ -4830,8 +4960,11 @@ public class MainActivity extends Activity {
         if (retryTask != null) handler.removeCallbacks(retryTask);
         nowPlaying.setText("▶ " + c.name);
         if (playerTitle != null) playerTitle.setText(c.name);
+        if (c.type == TYPE_LIVE && c.epgNow.isEmpty()) attachEpg(java.util.Collections.singletonList(c));
         if (playerMeta != null) playerMeta.setText(
-                typeLabel(c.type)
+                (c.type == TYPE_LIVE && !c.epgNow.isEmpty()
+                        ? "Agora: " + c.epgNow + "  •  " : "")
+                + typeLabel(c.type)
                 + (c.type == TYPE_SERIES && c.season > 0 ? " T" + c.season + " E" + c.episode : "")
                 + (c.group == null || c.group.isEmpty() ? "" : "  •  " + c.group)
                 + (c.variants > 1 && c.type == TYPE_LIVE ? "  •  " + c.variants + " fontes" : "")
@@ -5834,6 +5967,255 @@ public class MainActivity extends Activity {
             });
         }).start();
     }
+
+    // ---------- v3.18 EPG (XMLTV) ----------
+    // Implementação original do LumeTV. A ideia (guia XMLTV com
+    // agora/a seguir na lista ao vivo) foi inspirada no StreamVault
+    // (Davidona/StreamVault-IPTV) — sem copiar código, asset ou marca;
+    // a licença dele é source-available não-comercial, não MIT.
+    static String epgKey(String t) { return NameFilter.normalizeName(t == null ? "" : t); }
+    static String epgClock(long ms) {
+        return ms <= 0 ? "" : new SimpleDateFormat("HH:mm", Locale.ROOT).format(new Date(ms));
+    }
+    long epgRowCount() {
+        if (epgCount < 0) {
+            try { epgCount = dbCount("SELECT COUNT(*) FROM epg", null); }
+            catch (Exception e) { epgCount = 0; }
+        }
+        return epgCount;
+    }
+    void updateEpgUi() {
+        if (epgStatus == null) return;
+        long at = prefs.getLong("epgUpdatedAt", 0);
+        String when = at == 0 ? "nunca" : new SimpleDateFormat("dd/MM HH:mm", Locale.ROOT)
+                .format(new Date(at));
+        epgStatus.setText(refreshingEpg ? "Baixando e lendo o guia…"
+                : prefs.getString("epgUrl", "").isEmpty()
+                        ? "Sem guia configurado. Os canais mostram só nome/grupo."
+                        : "Guia configurado. Última atualização: " + when
+                                + ". Atualiza sozinho 1x/dia ao abrir.");
+        if (epgRefreshBtn != null) {
+            epgRefreshBtn.setEnabled(!refreshingEpg);
+            epgRefreshBtn.setText(refreshingEpg ? "Atualizando guia…" : "Salvar e atualizar guia");
+        }
+    }
+    void maybeAutoRefreshEpg() {
+        if (prefs.getString("epgUrl", "").isEmpty()) return;
+        long last = prefs.getLong("epgUpdatedAt", 0);
+        if (System.currentTimeMillis() - last < 12L * 60 * 60 * 1000) return;
+        log("EPG: atualização automática (guia com mais de 12h)");
+        refreshEpg(false);
+    }
+    void refreshEpg(boolean manual) {
+        String url = prefs.getString("epgUrl", "").trim();
+        if (url.isEmpty()) { if (manual) toast("Cola o link do guia primeiro"); return; }
+        if (refreshingEpg) { if (manual) toast("Já estou atualizando o guia…"); return; }
+        if (!url.matches("(?i)^[a-z][a-z0-9+.-]*://.*")) url = "https://" + url;
+        final String u = url;
+        refreshingEpg = true; updateEpgUi();
+        log("EPG: baixando guia " + maskUrl(u));
+        new Thread(() -> {
+            String result; boolean ok = false;
+            try {
+                int n = downloadAndStoreEpg(u);
+                prefs.edit().putLong("epgUpdatedAt", System.currentTimeMillis()).apply();
+                epgCount = -1;
+                result = "✅ Guia atualizado: " + n + " programa(s) de hoje/amanhã guardados.";
+                ok = true;
+                log("EPG: " + result);
+            } catch (Exception e) {
+                result = "Não consegui ler o guia: " + humanError(e)
+                        + " (o guia anterior, se tinha, ficou).";
+                log("EPG: ERRO " + e);
+            }
+            final String rf = result; final boolean okF = ok;
+            runOnUiThread(() -> {
+                refreshingEpg = false; updateEpgUi();
+                if (manual || okF) setInsertStatus(rf, okF ? OK : ERR);
+                if (okF) { pageCache.clear(); refresh(); refreshHomeRows(true); }
+            });
+        }).start();
+    }
+    int downloadAndStoreEpg(String url) throws Exception {
+        HttpURLConnection conn = null;
+        InputStream raw = null;
+        String cur = url;
+        for (int hop = 0; hop < 6; hop++) {
+            conn = (HttpURLConnection) new URL(cur).openConnection();
+            conn.setConnectTimeout(15000); conn.setReadTimeout(60000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("User-Agent", "LumeTV v" + VERSION);
+            conn.setRequestProperty("Accept-Encoding", "gzip");
+            int code = conn.getResponseCode();
+            if (code >= 300 && code < 400 && conn.getHeaderField("Location") != null) {
+                cur = new URL(new URL(cur), conn.getHeaderField("Location")).toString();
+                conn.disconnect(); conn = null; continue;
+            }
+            if (code < 200 || code >= 300) throw new IOException("HTTP " + code + " no guia");
+            raw = conn.getInputStream();
+            break;
+        }
+        if (raw == null) throw new IOException("redirecionamentos demais no guia");
+        BufferedInputStream bis = new BufferedInputStream(raw, 65536);
+        bis.mark(2);
+        int b1 = bis.read(), b2 = bis.read();
+        bis.reset();
+        InputStream in = (b1 == 0x1f && b2 == 0x8b) ? new GZIPInputStream(bis) : bis;
+        try { return parseXmltv(in); }
+        finally { try { in.close(); } catch (Exception ignored) {}
+                  if (conn != null) conn.disconnect(); }
+    }
+    static long parseXmltvTime(String t) {
+        if (t == null) return 0;
+        String v = t.trim();
+        String[] fmts = {"yyyyMMddHHmmss Z", "yyyyMMddHHmmssZ", "yyyyMMddHHmmss", "yyyyMMddHHmm"};
+        for (String f : fmts) {
+            try {
+                SimpleDateFormat sdf = new SimpleDateFormat(f, Locale.ROOT);
+                sdf.setLenient(false);
+                return sdf.parse(v).getTime();
+            } catch (Exception ignored) {}
+        }
+        return 0;
+    }
+    int parseXmltv(InputStream in) throws Exception {
+        long now = System.currentTimeMillis();
+        long from = now - 3L * 60 * 60 * 1000, to = now + 48L * 60 * 60 * 1000;
+        Map<String, List<String>> channelKeys = new HashMap<>();
+        db.execSQL("DROP TABLE IF EXISTS epg_stage");
+        db.execSQL("CREATE TABLE epg_stage(key TEXT, title TEXT, start_ms INTEGER, stop_ms INTEGER)");
+        SQLiteStatement ins = db.compileStatement(
+                "INSERT INTO epg_stage(key,title,start_ms,stop_ms) VALUES(?,?,?,?)");
+        int kept = 0, seen = 0, batch = 0;
+        boolean inTx = false;
+        try {
+            XmlPullParser x = Xml.newPullParser();
+            x.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false);
+            x.setInput(in, null);
+            String curChannelId = null, curProgChannel = null, curTitle = null;
+            long curStart = 0, curStop = 0;
+            boolean inChannel = false, inProgramme = false, inTitle = false, inDisplay = false;
+            int ev = x.getEventType();
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                String tag = x.getName();
+                if (ev == XmlPullParser.START_TAG && tag != null) {
+                    if (tag.equalsIgnoreCase("channel")) {
+                        inChannel = true; curChannelId = x.getAttributeValue(null, "id");
+                    } else if (tag.equalsIgnoreCase("display-name") && inChannel) inDisplay = true;
+                    else if (tag.equalsIgnoreCase("programme")) {
+                        inProgramme = true; curTitle = null;
+                        curProgChannel = x.getAttributeValue(null, "channel");
+                        curStart = parseXmltvTime(x.getAttributeValue(null, "start"));
+                        curStop = parseXmltvTime(x.getAttributeValue(null, "stop"));
+                        if (curStop <= curStart) curStop = curStart + 60L * 60 * 1000;
+                    } else if (tag.equalsIgnoreCase("title") && inProgramme) inTitle = true;
+                } else if (ev == XmlPullParser.TEXT) {
+                    String txt = x.getText() == null ? "" : x.getText().trim();
+                    if (inDisplay && curChannelId != null && !txt.isEmpty()) {
+                        List<String> keys = channelKeys.computeIfAbsent(
+                                curChannelId, k -> new ArrayList<>());
+                        String k1 = epgKey(curChannelId), k2 = epgKey(txt);
+                        if (!k1.isEmpty() && !keys.contains(k1)) keys.add(k1);
+                        if (!k2.isEmpty() && !keys.contains(k2)) keys.add(k2);
+                    } else if (inTitle && !txt.isEmpty()) {
+                        curTitle = curTitle == null ? txt : curTitle + " " + txt;
+                    }
+                } else if (ev == XmlPullParser.END_TAG && tag != null) {
+                    if (tag.equalsIgnoreCase("display-name")) inDisplay = false;
+                    else if (tag.equalsIgnoreCase("channel")) { inChannel = false; curChannelId = null; }
+                    else if (tag.equalsIgnoreCase("title")) inTitle = false;
+                    else if (tag.equalsIgnoreCase("programme")) {
+                        inProgramme = false; seen++;
+                        if (curProgChannel != null && curTitle != null && !curTitle.isEmpty()
+                                && curStart > 0 && curStop > from && curStart < to
+                                && kept < 300000) {
+                            List<String> keys = channelKeys.get(curProgChannel);
+                            if (keys == null || keys.isEmpty()) {
+                                keys = new ArrayList<>();
+                                String k = epgKey(curProgChannel);
+                                if (!k.isEmpty()) keys.add(k);
+                            }
+                            if (!inTx) { db.beginTransaction(); inTx = true; }
+                            for (String k : keys) {
+                                ins.clearBindings();
+                                ins.bindString(1, k);
+                                ins.bindString(2, curTitle);
+                                ins.bindLong(3, curStart);
+                                ins.bindLong(4, curStop);
+                                ins.executeInsert();
+                            }
+                            kept++;
+                            if (++batch >= 2000) {
+                                db.setTransactionSuccessful(); db.endTransaction();
+                                inTx = false; batch = 0;
+                            }
+                        }
+                    }
+                }
+                ev = x.next();
+            }
+            if (inTx) { db.setTransactionSuccessful(); db.endTransaction(); inTx = false; }
+            if (kept == 0) throw new IOException("guia sem programas de hoje/amanhã ("
+                    + seen + " lidos) — confere o link");
+            db.beginTransaction();
+            try {
+                db.delete("epg", null, null);
+                db.execSQL("INSERT INTO epg(key,title,start_ms,stop_ms) "
+                        + "SELECT key,title,start_ms,stop_ms FROM epg_stage");
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+            return kept;
+        } finally {
+            if (inTx) { try { db.endTransaction(); } catch (Exception ignored) {} }
+            try { ins.close(); } catch (Exception ignored) {}
+            try { db.execSQL("DROP TABLE IF EXISTS epg_stage"); } catch (Exception ignored) {}
+        }
+    }
+    /** Preenche agora/a seguir dos canais ao vivo da página (índice por chave). */
+    void attachEpg(List<Ch> items) {
+        if (items == null || items.isEmpty() || db == null) return;
+        try { if (epgRowCount() == 0) return; } catch (Exception e) { return; }
+        long now = System.currentTimeMillis();
+        Map<String, String[]> cache = new HashMap<>();
+        for (Ch c : items) {
+            if (c.type != TYPE_LIVE) continue;
+            Set<String> keys = new LinkedHashSet<>();
+            String k1 = epgKey(c.tvgId); if (!k1.isEmpty()) keys.add(k1);
+            if (c.baseKey != null && !c.baseKey.isEmpty()) keys.add(c.baseKey);
+            String k3 = epgKey(displayName(c)); if (!k3.isEmpty()) keys.add(k3);
+            if (keys.isEmpty()) continue;
+            String cacheKey = String.join("|", keys);
+            String[] hit = cache.get(cacheKey);
+            if (hit == null) {
+                hit = new String[]{"", "", "0", "0", "0"};
+                StringBuilder qs = new StringBuilder();
+                List<String> args = new ArrayList<>();
+                for (String k : keys) { if (qs.length() > 0) qs.append(","); qs.append("?"); args.add(k); }
+                args.add(String.valueOf(now));
+                try (Cursor cur = db.rawQuery(
+                        "SELECT title,start_ms,stop_ms FROM epg WHERE key IN (" + qs
+                        + ") AND stop_ms>? ORDER BY start_ms LIMIT 6",
+                        args.toArray(new String[0]))) {
+                    while (cur.moveToNext()) {
+                        long st = cur.getLong(1), sp = cur.getLong(2);
+                        if (st <= now && now < sp && hit[0].isEmpty()) {
+                            hit[0] = cur.getString(0); hit[2] = String.valueOf(st);
+                            hit[3] = String.valueOf(sp);
+                        } else if (st > now && hit[1].isEmpty()
+                                && !cur.getString(0).equals(hit[0])) {
+                            hit[1] = cur.getString(0); hit[4] = String.valueOf(st);
+                        }
+                        if (!hit[0].isEmpty() && !hit[1].isEmpty()) break;
+                    }
+                } catch (Exception ignored) {}
+                cache.put(cacheKey, hit);
+            }
+            c.epgNow = hit[0]; c.epgNext = hit[1];
+            c.epgStart = Long.parseLong(hit[2]); c.epgStop = Long.parseLong(hit[3]);
+            c.epgNextStart = Long.parseLong(hit[4]);
+        }
+    }
+
     List<Ch> queryHome(String sql) {
         List<Ch> out = new ArrayList<>();
         try (Cursor cur = db.rawQuery(sql, null)) {

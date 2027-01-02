@@ -240,3 +240,30 @@ vez para `libs/`, que fica fora do repositório).
   5 vezes; se não firmar, desce de qualidade/fonte variante sem
   repetir fonte tentada. Pausa do usuário nunca dispara; tocando
   estável por 30s zera os contadores. Cada recarga/descida vai pro log.
+
+## v3.18 — Guia de programação (EPG/XMLTV) + layout de TV
+- EPG configurável pelo usuário em Configurações: cola o link XMLTV
+  do provedor (.xml ou .xml.gz); se a lista M3U trouxer o guia no
+  cabeçalho (`url-tvg`/`x-tvg-url`), ele é guardado e atualizado
+  sozinho. Nenhum guia vem embutido ou indicado.
+- Programas de hoje/amanhã guardados no SQLite (tabela `epg`,
+  índice por chave); canal casa pelo `tvg-id` da lista (agora
+  gravado na importação) ou pelo nome normalizado. Lista ao vivo
+  mostra "Agora HH:MM–HH:MM título", barra vermelha de progresso
+  do programa e "A seguir HH:MM título"; o player mostra o
+  programa atual no meta. Atualização automática 1x/dia ao abrir
+  (guia com mais de 12h) e botão manual; guia que falha não apaga
+  o anterior (parse em tabela temporária, troca só no sucesso).
+- Layout inspirado em player de TV: linha ao vivo estilo guia
+  (logo, canal, agora/a seguir, progresso), destino ativo da
+  navegação em pílula discreta com borda vermelha, cards com canto
+  14 e borda sutil, seção de EPG em card nas Configurações.
+  Identidade mantida: preto #080808/branco/vermelho #E50914 e os
+  tokens aprovados no Estúdio Visual.
+- Crédito/inspiração: a ideia de guia XMLTV com agora/a seguir na
+  lista ao vivo foi inspirada no StreamVault
+  (github.com/Davidona/StreamVault-IPTV). Nenhum código, asset ou
+  marca foi copiado — a implementação do LumeTV é original.
+  Correção importante: a licença do StreamVault NÃO é MIT; desde
+  abril/2026 é a StreamVault Source-Available License
+  (Non-Commercial), conforme o README/LICENSE do projeto.

@@ -1,6 +1,6 @@
 {
   "apkB64Url": "https://raw.githubusercontent.com/megusand/lumetv/main/LumeTV.apk.b64",
-  "notes": "v3.17 Watchdog do Chromecast ao vivo: se o canal travar na TV (buffering/idle ou posicao congelada por mais de 10s), recarrega o mesmo canal HLS sozinho ate 5x; se nao firmar, desce de qualidade/fonte. Log mostra cada recarga e descida.",
-  "versionCode": 31,
-  "versionName": "3.17"
+  "notes": "v3.18 Guia de programacao (EPG/XMLTV): cola o link do guia em Configuracoes (ou ele entra sozinho se a lista trouxer url-tvg) e os canais ao vivo mostram Agora/A seguir com barra de progresso. Layout estilo guia de TV, preto/branco/vermelho mantido.",
+  "versionCode": 32,
+  "versionName": "3.18"
 }

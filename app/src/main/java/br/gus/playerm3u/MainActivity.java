@@ -42,6 +42,8 @@ import com.google.android.gms.cast.CastMediaControlIntent;
 import com.google.android.gms.cast.MediaInfo;
 import com.google.android.gms.cast.MediaLoadRequestData;
 import com.google.android.gms.cast.MediaMetadata;
+import com.google.android.gms.cast.MediaTrack;
+import com.google.android.gms.cast.TextTrackStyle;
 import com.google.android.gms.cast.MediaSeekOptions;
 import com.google.android.gms.cast.MediaStatus;
 import com.google.android.gms.cast.framework.CastContext;
@@ -57,8 +59,8 @@ import com.google.android.gms.common.images.WebImage;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.18";
-    static final int VERSION_CODE = 32;
+    static final String VERSION = "3.19";
+    static final int VERSION_CODE = 33;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -453,6 +455,11 @@ public class MainActivity extends Activity {
 
     LinearLayout root, content, pageChannels, pageInsert, pagePlayer, pageLogs;
     Button refreshListsBtn; TextView savedListsStatus; boolean refreshingLists=false;
+    LinearLayout providersBox; // v3.19 provedores organizados
+    int reqBackupExport = 11, reqBackupImport = 12;
+    Button liveEdgeBtn; boolean liveSeekableUi = false;
+    java.net.ServerSocket subServer; int subServerPort = 0; // v3.19 legenda externa pro Cast
+    boolean castSubsOn = true;
     EditText epgUrlIn; TextView epgStatus; Button epgRefreshBtn; boolean refreshingEpg=false; long epgCount=-1;
     ScrollView homeRowsScroll; LinearLayout homeRows; long homeRowsAt = 0;
     Button tabPlayer, tabChannels, tabInsert, tabLogs, tabLive, tabMyList;
@@ -960,7 +967,11 @@ public class MainActivity extends Activity {
         playPauseBtn.setOnClickListener(v -> {
             if (isCasting()) { remoteToggle(); pokeControls(); return; }
             if (player == null || currentCh == null) { toast("Escolhe um canal na Biblioteca"); return; }
-            if (player.isPlaying()) player.pause(); else player.play();
+            if (player.isPlaying()) {
+                player.pause();
+                if (currentCh.type == TYPE_LIVE)
+                    showStatus("Pausado — continua de onde parou se a fonte guardar a janela", TEXT, true);
+            } else player.play();
             pokeControls();
         });
         LinearLayout.LayoutParams cLp = lp(dp(56), dp(56)); cLp.rightMargin = dp(28);
@@ -1016,6 +1027,15 @@ public class MainActivity extends Activity {
                 if (isCasting()) {
                     long dur = remoteDuration();
                     if (dur > 0) remoteSeek(dur * sb.getProgress() / 1000);
+                } else if (player != null && liveSeekableUi) {
+                    // v3.19 timeshift: barra = janela que a fonte guarda
+                    Timeline.Window w = new Timeline.Window();
+                    player.getCurrentTimeline().getWindow(player.getCurrentMediaItemIndex(), w);
+                    long start = w.getPositionInFirstPeriodMs();
+                    long target = start + (w.getDurationMs() - start) * sb.getProgress() / 1000;
+                    player.seekTo(target);
+                    log("Player: timeshift pra " + fmtTime(Math.max(0,
+                            w.getDefaultPositionMs() - target)) + " atrás do vivo");
                 } else if (player != null && player.getDuration() > 0) {
                     player.seekTo(player.getDuration() * sb.getProgress() / 1000);
                     saveProgress(true);
@@ -1026,6 +1046,23 @@ public class MainActivity extends Activity {
         seekRow.addView(timeCur);
         seekRow.addView(seekBar, lpW(0, -2, 1));
         seekRow.addView(timeLeft);
+        liveEdgeBtn = btn("● Ao vivo", true);
+        liveEdgeBtn.setTextSize(13);
+        liveEdgeBtn.setVisibility(View.GONE);
+        liveEdgeBtn.setOnClickListener(v -> {
+            pokeControls();
+            if (isCasting()) {
+                try { RemoteMediaClient r = castSession.getRemoteMediaClient();
+                    if (r != null) r.seek(r.getApproximateLiveSeekableRangeEnd());
+                } catch (Exception e) { log("Cast: voltar ao vivo falhou: " + e); }
+            } else if (player != null) {
+                player.seekToDefaultPosition();
+                player.play();
+                showStatus("Ao vivo", OK, true);
+                log("Player: voltou pra borda do ao vivo (timeshift)");
+            }
+        });
+        seekRow.addView(liveEdgeBtn, lpW(-2, dp(44), 0));
         seekRow.setVisibility(View.GONE);
         overlayBottom.addView(seekRow);
 
@@ -1736,7 +1773,31 @@ public class MainActivity extends Activity {
         long pos = player.getCurrentPosition();
         long dur = player.getDuration();
         boolean vod = currentCh.type != TYPE_LIVE && dur > 0;
-        if (seekRow != null) seekRow.setVisibility(vod ? View.VISIBLE : View.GONE);
+        // v3.19 timeshift: ao vivo HLS com janela seekable ganha barra
+        liveSeekableUi = false;
+        if (!vod && currentCh.type == TYPE_LIVE && player.isCurrentMediaItemLive()
+                && player.isCurrentMediaItemSeekable()) {
+            try {
+                Timeline.Window w = new Timeline.Window();
+                player.getCurrentTimeline().getWindow(player.getCurrentMediaItemIndex(), w);
+                long start = w.getPositionInFirstPeriodMs();
+                long span = w.getDurationMs() - start;
+                if (span > 30000) {
+                    liveSeekableUi = true;
+                    if (seekRow != null) seekRow.setVisibility(View.VISIBLE);
+                    if (!seeking) {
+                        seekBar.setProgress((int) (1000 * Math.max(0, pos - start) / span));
+                        long behind = Math.max(0, w.getDefaultPositionMs() - pos);
+                        timeCur.setText(behind < 8000 ? "AO VIVO" : "-" + fmtTime(behind));
+                        timeLeft.setText(fmtTime(span));
+                    }
+                    if (liveEdgeBtn != null) liveEdgeBtn.setVisibility(
+                            w.getDefaultPositionMs() - pos > 8000 ? View.VISIBLE : View.GONE);
+                }
+            } catch (Exception ignored) {}
+        }
+        if (!liveSeekableUi && liveEdgeBtn != null) liveEdgeBtn.setVisibility(View.GONE);
+        if (seekRow != null && !liveSeekableUi) seekRow.setVisibility(vod ? View.VISIBLE : View.GONE);
         if (vod && !seeking) {
             seekBar.setProgress((int) (1000 * pos / Math.max(1, dur)));
             timeCur.setText(fmtTime(pos));
@@ -2043,6 +2104,10 @@ public class MainActivity extends Activity {
         caption.bringToFront();
         log("Legenda externa: " + label + " carregada, " + cues.size()
                 + " falas, ajuste=" + (subOffsetMs / 1000.0) + "s");
+        if (isCasting() && currentCh != null) {
+            log("Cast: recarregando na TV pra anexar a legenda externa");
+            loadOnCast(currentCh, isLiveForCast(currentCh) ? 0 : remotePosition());
+        }
         return cues.size();
     }
 
@@ -3502,6 +3567,9 @@ public class MainActivity extends Activity {
         pageInsert.addView(refreshListsBtn, lpM(-1, -2, 8));
         savedListsStatus = tv("", 14, MUTED);
         pageInsert.addView(savedListsStatus, lpM(-1, -2, 6));
+        providersBox = new LinearLayout(this);
+        providersBox.setOrientation(LinearLayout.VERTICAL);
+        pageInsert.addView(providersBox, lpM(-1, -2, 4));
         updateSavedListsUi();
 
         progress = new ProgressBar(this);
@@ -3671,6 +3739,42 @@ public class MainActivity extends Activity {
         epgCard.addView(epgStatus, lpM(-1, -2, 6));
         pageInsert.addView(epgCard, lpM(-1, -2, 18));
         updateEpgUi();
+
+        // v3.19 backup/sincronização por arquivo (conceito OpenTV)
+        LinearLayout bkCard = new LinearLayout(this);
+        bkCard.setOrientation(LinearLayout.VERTICAL);
+        bkCard.setBackground(rounded(SURFACE, CORNER_DP));
+        bkCard.setPadding(dp(14), dp(12), dp(14), dp(14));
+        TextView bkH = tv("Backup e sincronização", 19, TEXT);
+        bkH.setTypeface(null, Typeface.BOLD);
+        bkCard.addView(bkH);
+        bkCard.addView(tv("Exporta provedores (links das listas), favoritos, "
+                + "progresso e ajustes num arquivo JSON pra guardar ou levar pra "
+                + "outro aparelho. Importar soma ao que já existe, sem apagar nada. "
+                + "Atenção: o arquivo contém os links das tuas listas (com senha, "
+                + "se tiver) — guarda como senha.", 15, MUTED));
+        Button bkExp = btn("Exportar backup (.json)", true);
+        bkExp.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Exportar backup?")
+                .setMessage("O arquivo vai conter os links completos das tuas listas, "
+                        + "incluindo usuário/senha se o link tiver. Não compartilha com ninguém.")
+                .setPositiveButton("Exportar", (d, w) -> {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("application/json");
+                    i.putExtra(Intent.EXTRA_TITLE, "lumetv-backup.json");
+                    startActivityForResult(i, reqBackupExport);
+                }).setNegativeButton("Cancelar", null).show());
+        bkCard.addView(bkExp, lpM(-1, -2, 8));
+        Button bkImp = btn("Importar backup (.json)", false);
+        bkImp.setOnClickListener(v -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, reqBackupImport);
+        });
+        bkCard.addView(bkImp, lpM(-1, -2, 8));
+        pageInsert.addView(bkCard, lpM(-1, -2, 18));
 
         TextView sysH = tv("Sistema", 19, TEXT);
         sysH.setTypeface(null, Typeface.BOLD);
@@ -3876,43 +3980,156 @@ public class MainActivity extends Activity {
     // ---------- v3.16 listas salvas / atualização automática ----------
     // Só URLs que o próprio usuário importou por link. Reimportar soma
     // e deduplica por URL do canal (ImportSession), favoritos ficam.
-    java.util.List<String> loadSavedLists() {
-        java.util.List<String> out = new ArrayList<>();
+    // v3.19: provedores organizados (conceito OpenTV): cada lista salva
+    // tem nome, liga/desliga e última atualização. Formato antigo
+    // (array de strings) continua lido e migrado na primeira gravação.
+    static class Provider {
+        String name = "", url = ""; boolean enabled = true; long updatedAt = 0;
+    }
+    java.util.List<Provider> loadProviders() {
+        java.util.List<Provider> out = new ArrayList<>();
         try {
             JSONArray a = new JSONArray(prefs.getString("savedLists", "[]"));
             for (int i = 0; i < a.length(); i++) {
-                String u = a.optString(i, "");
-                if (!u.isEmpty() && !out.contains(u)) out.add(u);
+                Provider pr = new Provider();
+                Object o = a.opt(i);
+                if (o instanceof JSONObject) {
+                    JSONObject j = (JSONObject) o;
+                    pr.url = j.optString("url", "");
+                    pr.name = j.optString("name", "");
+                    pr.enabled = j.optBoolean("enabled", true);
+                    pr.updatedAt = j.optLong("updatedAt", 0);
+                } else pr.url = a.optString(i, "");
+                if (pr.url.isEmpty()) continue;
+                boolean dup = false;
+                for (Provider x : out) if (x.url.equals(pr.url)) dup = true;
+                if (dup) continue;
+                if (pr.name.isEmpty()) pr.name = providerName(pr.url, out.size() + 1);
+                out.add(pr);
             }
         } catch (Exception ignored) {}
         return out;
     }
+    String providerName(String url, int n) {
+        try {
+            String h = new URL(url).getHost();
+            if (h != null && !h.isEmpty()) return h;
+        } catch (Exception ignored) {}
+        return "Lista " + n;
+    }
+    void saveProviders(java.util.List<Provider> all) {
+        try {
+            JSONArray a = new JSONArray();
+            for (Provider pr : all) {
+                JSONObject j = new JSONObject();
+                j.put("name", pr.name); j.put("url", pr.url);
+                j.put("enabled", pr.enabled); j.put("updatedAt", pr.updatedAt);
+                a.put(j);
+            }
+            prefs.edit().putString("savedLists", a.toString()).apply();
+        } catch (Exception e) { log("Provedores: erro ao salvar " + e); }
+    }
+    java.util.List<String> loadSavedLists() {
+        java.util.List<String> out = new ArrayList<>();
+        for (Provider pr : loadProviders()) if (pr.enabled) out.add(pr.url);
+        return out;
+    }
     void rememberSavedList(String url) {
         if (url == null || url.isEmpty()) return;
-        java.util.List<String> all = loadSavedLists();
-        if (!all.contains(url)) {
-            all.add(url);
-            JSONArray a = new JSONArray();
-            for (String u : all) a.put(u);
-            prefs.edit().putString("savedLists", a.toString()).apply();
-            log("Listas salvas: link guardado pra atualização (" + all.size() + " no total): " + maskUrl(url));
+        java.util.List<Provider> all = loadProviders();
+        boolean found = false;
+        for (Provider pr : all) if (pr.url.equals(url)) {
+            found = true; pr.updatedAt = System.currentTimeMillis();
         }
+        if (!found) {
+            Provider pr = new Provider();
+            pr.url = url; pr.name = providerName(url, all.size() + 1);
+            pr.updatedAt = System.currentTimeMillis();
+            all.add(pr);
+            log("Provedores: '" + pr.name + "' guardado pra atualização ("
+                    + all.size() + " no total): " + maskUrl(url));
+        }
+        saveProviders(all);
         prefs.edit().putLong("savedListsCheckedAt", System.currentTimeMillis()).apply();
         runOnUiThread(this::updateSavedListsUi);
     }
     void updateSavedListsUi() {
         if (savedListsStatus == null) return;
-        int n = loadSavedLists().size();
+        java.util.List<Provider> all = loadProviders();
+        int on = 0; for (Provider pr : all) if (pr.enabled) on++;
         long at = prefs.getLong("savedListsCheckedAt", 0);
         String when = at == 0 ? "nunca" : new java.text.SimpleDateFormat("dd/MM HH:mm", Locale.ROOT)
                 .format(new java.util.Date(at));
-        savedListsStatus.setText(n == 0
-                ? "Nenhuma lista por link guardada ainda. Importa uma pelo link acima e ela fica salva pra atualizar sozinha (1x/dia ao abrir)."
-                : n + (n == 1 ? " lista guardada" : " listas guardadas")
-                        + " pra atualização automática (1x/dia ao abrir). Última checagem: " + when + ".");
+        savedListsStatus.setText(all.isEmpty()
+                ? "Nenhum provedor guardado ainda. Importa uma lista pelo link acima e ela fica salva pra atualizar sozinha (1x/dia ao abrir)."
+                : all.size() + (all.size() == 1 ? " provedor guardado" : " provedores guardados")
+                        + " (" + on + " ligado(s)) pra atualização automática (1x/dia ao abrir). Última checagem: " + when + ".");
         if (refreshListsBtn != null) {
-            refreshListsBtn.setEnabled(n > 0 && !refreshingLists);
+            refreshListsBtn.setEnabled(on > 0 && !refreshingLists);
             refreshListsBtn.setText(refreshingLists ? "Atualizando listas…" : "↻ Atualizar listas salvas");
+        }
+        if (providersBox == null) return;
+        providersBox.removeAllViews();
+        for (Provider pr : all) {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(rounded(SURFACE, CORNER_DP));
+            card.setPadding(dp(14), dp(10), dp(14), dp(12));
+            TextView t = tv(pr.name, 17, TEXT);
+            t.setTypeface(null, Typeface.BOLD);
+            card.addView(t);
+            String upd = pr.updatedAt == 0 ? "nunca atualizada"
+                    : "atualizada " + new java.text.SimpleDateFormat("dd/MM HH:mm", Locale.ROOT)
+                            .format(new java.util.Date(pr.updatedAt));
+            card.addView(tv(maskUrl(pr.url) + "\n" + upd, 13, MUTED));
+            CheckBox en = new CheckBox(this);
+            en.setText("Atualizar automaticamente");
+            en.setTextColor(TEXT); en.setTextSize(15);
+            en.setChecked(pr.enabled);
+            en.setOnCheckedChangeListener((v, checked) -> {
+                java.util.List<Provider> cur = loadProviders();
+                for (Provider x : cur) if (x.url.equals(pr.url)) x.enabled = checked;
+                saveProviders(cur);
+                log("Provedores: '" + pr.name + "' " + (checked ? "LIGADO" : "desligado")
+                        + " pra atualização automática");
+                updateSavedListsUi();
+            });
+            card.addView(en, lpM(-1, -2, 4));
+            LinearLayout row = new LinearLayout(this);
+            Button up = btn("Atualizar", false);
+            up.setEnabled(!refreshingLists);
+            up.setOnClickListener(v -> refreshSavedLists(true, pr.url));
+            Button rn = btn("Renomear", false);
+            rn.setOnClickListener(v -> {
+                EditText in = et("Nome do provedor");
+                in.setText(pr.name);
+                new AlertDialog.Builder(this).setTitle("Renomear provedor")
+                        .setView(in)
+                        .setPositiveButton("Salvar", (d, w) -> {
+                            String nm = in.getText().toString().trim();
+                            if (nm.isEmpty()) return;
+                            java.util.List<Provider> cur = loadProviders();
+                            for (Provider x : cur) if (x.url.equals(pr.url)) x.name = nm;
+                            saveProviders(cur); updateSavedListsUi();
+                            log("Provedores: renomeado pra '" + nm + "'");
+                        }).setNegativeButton("Cancelar", null).show();
+            });
+            Button rm = btn("Remover", false);
+            rm.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle("Remover provedor?")
+                    .setMessage("'" + pr.name + "' sai das listas salvas e para de atualizar. "
+                            + "Os canais já importados continuam na biblioteca.")
+                    .setPositiveButton("Remover", (d, w) -> {
+                        java.util.List<Provider> cur = loadProviders();
+                        cur.removeIf(x -> x.url.equals(pr.url));
+                        saveProviders(cur); updateSavedListsUi();
+                        log("Provedores: '" + pr.name + "' removido (canais mantidos)");
+                    }).setNegativeButton("Cancelar", null).show());
+            row.addView(up, lpW(0, -2, 1));
+            row.addView(rn, lpW(0, -2, 1));
+            row.addView(rm, lpW(0, -2, 1));
+            card.addView(row, lpM(-1, -2, 6));
+            providersBox.addView(card, lpM(-1, -2, 8));
         }
     }
     void maybeAutoRefreshLists() {
@@ -3925,8 +4142,11 @@ public class MainActivity extends Activity {
         log("Listas salvas: checagem automática diária ao abrir");
         refreshSavedLists(false);
     }
-    void refreshSavedLists(boolean manual) {
-        java.util.List<String> urls = loadSavedLists();
+    void refreshSavedLists(boolean manual) { refreshSavedLists(manual, null); }
+    void refreshSavedLists(boolean manual, String onlyUrl) {
+        java.util.List<String> urls = new ArrayList<>();
+        for (Provider pr : loadProviders())
+            if (onlyUrl != null ? pr.url.equals(onlyUrl) : pr.enabled) urls.add(pr.url);
         if (urls.isEmpty()) {
             if (manual) toast("Nenhuma lista por link guardada ainda");
             updateSavedListsUi(); return;
@@ -3948,6 +4168,10 @@ public class MainActivity extends Activity {
                     }
                     session.finish();
                     ok++; novosTotal += session.novos; parsedTotal += session.parsed;
+                    java.util.List<Provider> cur = loadProviders();
+                    for (Provider x : cur) if (x.url.equals(url))
+                        x.updatedAt = System.currentTimeMillis();
+                    saveProviders(cur);
                     log("Listas salvas: " + maskUrl(url) + " — " + session.parsed
                             + " canais lidos, " + session.novos + " novos, "
                             + session.existentes + " já existiam");
@@ -3975,6 +4199,112 @@ public class MainActivity extends Activity {
                 }
             });
         }).start();
+    }
+
+    // ---------- v3.19 backup/sincronização por arquivo ----------
+    String buildBackupJson() throws Exception {
+        JSONObject root = new JSONObject();
+        root.put("app", "LumeTV"); root.put("version", VERSION);
+        root.put("exportedAt", System.currentTimeMillis());
+        JSONArray provs = new JSONArray();
+        for (Provider pr : loadProviders()) {
+            JSONObject j = new JSONObject();
+            j.put("name", pr.name); j.put("url", pr.url); j.put("enabled", pr.enabled);
+            provs.put(j);
+        }
+        root.put("providers", provs);
+        JSONArray favs = new JSONArray();
+        try (Cursor c = db.rawQuery("SELECT url FROM favorites", null)) {
+            while (c.moveToNext()) favs.put(c.getString(0));
+        }
+        root.put("favorites", favs);
+        JSONArray prog = new JSONArray();
+        try (Cursor c = db.rawQuery("SELECT url,pos,dur,ts FROM progress", null)) {
+            while (c.moveToNext()) {
+                JSONObject j = new JSONObject();
+                j.put("url", c.getString(0)); j.put("pos", c.getLong(1));
+                j.put("dur", c.getLong(2)); j.put("ts", c.getLong(3));
+                prog.put(j);
+            }
+        }
+        root.put("progress", prog);
+        JSONObject st = new JSONObject();
+        st.put("epgUrl", prefs.getString("epgUrl", ""));
+        st.put("nameFilterOn", prefs.getBoolean("nameFilterOn", false));
+        st.put("useCustomNames", prefs.getBoolean("useCustomNames", false));
+        st.put("customNames", prefs.getString("customNames", ""));
+        st.put("capSize", prefs.getFloat("capSize", 22f));
+        st.put("subOffsetMs", prefs.getLong("subOffsetMs", 0));
+        root.put("settings", st);
+        return root.toString(2);
+    }
+    void applyBackupJson(String text) throws Exception {
+        JSONObject root = new JSONObject(text);
+        if (!"LumeTV".equals(root.optString("app", "")))
+            throw new IOException("arquivo não é backup do LumeTV");
+        java.util.List<Provider> all = loadProviders();
+        int newProv = 0;
+        JSONArray provs = root.optJSONArray("providers");
+        if (provs != null) for (int i = 0; i < provs.length(); i++) {
+            JSONObject j = provs.optJSONObject(i);
+            if (j == null) continue;
+            String url = j.optString("url", "");
+            if (url.isEmpty()) continue;
+            boolean dup = false;
+            for (Provider x : all) if (x.url.equals(url)) dup = true;
+            if (dup) continue;
+            Provider pr = new Provider();
+            pr.url = url;
+            pr.name = j.optString("name", providerName(url, all.size() + 1));
+            pr.enabled = j.optBoolean("enabled", true);
+            all.add(pr); newProv++;
+        }
+        saveProviders(all);
+        int favs = 0;
+        JSONArray fa = root.optJSONArray("favorites");
+        if (fa != null) for (int i = 0; i < fa.length(); i++) {
+            String u = fa.optString(i, "");
+            if (!u.isEmpty()) {
+                db.execSQL("INSERT OR IGNORE INTO favorites(url) VALUES(?)", new Object[]{u});
+                favs++;
+            }
+        }
+        int prog = 0;
+        JSONArray pa = root.optJSONArray("progress");
+        if (pa != null) for (int i = 0; i < pa.length(); i++) {
+            JSONObject j = pa.optJSONObject(i);
+            if (j == null || j.optString("url", "").isEmpty()) continue;
+            ContentValues v = new ContentValues();
+            v.put("url", j.optString("url")); v.put("pos", j.optLong("pos"));
+            v.put("dur", j.optLong("dur")); v.put("ts", j.optLong("ts"));
+            db.insertWithOnConflict("progress", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+            prog++;
+        }
+        JSONObject st = root.optJSONObject("settings");
+        if (st != null) {
+            SharedPreferences.Editor e = prefs.edit();
+            if (!st.optString("epgUrl", "").isEmpty()) e.putString("epgUrl", st.optString("epgUrl"));
+            e.putBoolean("nameFilterOn", st.optBoolean("nameFilterOn", false));
+            e.putBoolean("useCustomNames", st.optBoolean("useCustomNames", false));
+            e.putString("customNames", st.optString("customNames", ""));
+            e.putFloat("capSize", (float) st.optDouble("capSize", 22));
+            e.putLong("subOffsetMs", st.optLong("subOffsetMs", 0));
+            e.apply();
+            capSize = prefs.getFloat("capSize", 22f);
+            subOffsetMs = prefs.getLong("subOffsetMs", 0);
+        }
+        log("Backup: importado — " + newProv + " provedor(es) novo(s), "
+                + favs + " favorito(s), " + prog + " progresso(s) (soma, nada apagado)");
+        final int np = newProv, fv = favs;
+        runOnUiThread(() -> {
+            updateSavedListsUi(); updateEpgUi();
+            if (epgUrlIn != null) epgUrlIn.setText(prefs.getString("epgUrl", ""));
+            invalidateCounts(); refresh(); refreshHomeRows(true);
+            setInsertStatus("✅ Backup importado: " + np + " provedor(es) novo(s), "
+                    + fv + " favorito(s). Atualiza as listas salvas pra trazer os canais.",
+                    OK);
+            toast("Backup importado");
+        });
     }
 
     void importFromUrl(String u) {
@@ -5245,6 +5575,75 @@ public class MainActivity extends Activity {
         handler.postDelayed(castReconnectTask, delay);
     }
 
+    // v3.19: legenda externa na TV. O receiver padrão só aceita faixa
+    // de texto por URL (WebVTT); a legenda carregada no celular vira
+    // um .vtt servido pelo próprio aparelho na rede local, e a TV
+    // busca daí. Sem servidor nosso na internet, sem upload.
+    String extSubVtt() {
+        StringBuilder sb = new StringBuilder("WEBVTT\n\n");
+        for (SubCue cue : extSubs) {
+            long a = Math.max(0, cue.start + subOffsetMs);
+            long b = Math.max(a + 500, cue.end + subOffsetMs);
+            sb.append(vttTime(a)).append(" --> ").append(vttTime(b)).append("\n")
+              .append(cue.text).append("\n\n");
+        }
+        return sb.toString();
+    }
+    static String vttTime(long ms) {
+        long h = ms / 3600000, m = (ms / 60000) % 60, sec = (ms / 1000) % 60, x = ms % 1000;
+        return String.format(Locale.ROOT, "%02d:%02d:%02d.%03d", h, m, sec, x);
+    }
+    String lanIp() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ifs =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            while (ifs.hasMoreElements()) {
+                java.net.NetworkInterface ni = ifs.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                java.util.Enumeration<java.net.InetAddress> addrs = ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    java.net.InetAddress a = addrs.nextElement();
+                    if (a instanceof java.net.Inet4Address && a.isSiteLocalAddress())
+                        return a.getHostAddress();
+                }
+            }
+        } catch (Exception e) { log("Cast legenda: IP local falhou: " + e); }
+        return null;
+    }
+    String ensureSubServerUrl() {
+        if (extSubs.isEmpty()) return null;
+        String ip = lanIp();
+        if (ip == null) { log("Cast legenda: sem IP de rede local, TV não alcança a legenda"); return null; }
+        try {
+            if (subServer == null || subServer.isClosed()) {
+                subServer = new java.net.ServerSocket(0);
+                subServerPort = subServer.getLocalPort();
+                final java.net.ServerSocket srv = subServer;
+                new Thread(() -> {
+                    while (!srv.isClosed()) {
+                        try (java.net.Socket sock = srv.accept()) {
+                            sock.setSoTimeout(5000);
+                            byte[] buf = new byte[2048];
+                            sock.getInputStream().read(buf);
+                            byte[] body = extSubVtt().getBytes("UTF-8");
+                            OutputStream out = sock.getOutputStream();
+                            out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/vtt; charset=utf-8\r\n"
+                                    + "Access-Control-Allow-Origin: *\r\nContent-Length: "
+                                    + body.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+                            out.write(body); out.flush();
+                        } catch (Exception e) {
+                            if (!srv.isClosed()) log("Cast legenda: servidor local: " + e);
+                        }
+                    }
+                }).start();
+                log("Cast legenda: servindo .vtt na rede local (porta " + subServerPort + ")");
+            }
+            return "http://" + ip + ":" + subServerPort + "/legenda.vtt";
+        } catch (Exception e) {
+            log("Cast legenda: servidor local falhou: " + e);
+            return null;
+        }
+    }
     void loadOnCast(Ch c, long posMs) { loadOnCastAttempt(c, posMs, 1); }
     void loadOnCastAttempt(Ch c, long posMs, int attempt) {
         if (!isCasting() || c == null) return;
@@ -5272,17 +5671,37 @@ public class MainActivity extends Activity {
         if (c.logo != null && c.logo.startsWith("http")) {
             try { meta.addImage(new WebImage(Uri.parse(c.logo))); } catch (Exception ignored) {}
         }
-        MediaInfo info = new MediaInfo.Builder(url)
+        MediaInfo.Builder infoB = new MediaInfo.Builder(url)
                 .setStreamType(live
                         ? MediaInfo.STREAM_TYPE_LIVE : MediaInfo.STREAM_TYPE_BUFFERED)
                 .setContentType(castContentType(url))
-                .setMetadata(meta)
-                .build();
-        MediaLoadRequestData req = new MediaLoadRequestData.Builder()
+                .setMetadata(meta);
+        // v3.19: legenda externa como faixa de texto do receiver,
+        // com estilo legível (fundo preto, letra grande).
+        String subUrl = ensureSubServerUrl();
+        if (subUrl != null) {
+            MediaTrack track = new MediaTrack.Builder(1, MediaTrack.TYPE_TEXT)
+                    .setName(extSubLabel.isEmpty() ? "Legenda" : extSubLabel)
+                    .setSubtype(MediaTrack.SUBTYPE_SUBTITLES)
+                    .setContentId(subUrl)
+                    .setContentType("text/vtt")
+                    .setLanguage("pt")
+                    .build();
+            infoB.setMediaTracks(java.util.Collections.singletonList(track));
+            TextTrackStyle style = new TextTrackStyle();
+            style.setBackgroundColor(android.graphics.Color.argb(190, 0, 0, 0));
+            style.setForegroundColor(android.graphics.Color.WHITE);
+            style.setFontScale(1.2f);
+            infoB.setTextTrackStyle(style);
+            log("Cast: legenda externa anexada pra TV (" + extSubs.size() + " falas, via rede local)");
+        }
+        MediaInfo info = infoB.build();
+        MediaLoadRequestData.Builder reqB = new MediaLoadRequestData.Builder()
                 .setMediaInfo(info)
                 .setAutoplay(true)
-                .setCurrentTime(Math.max(0, posMs))
-                .build();
+                .setCurrentTime(Math.max(0, posMs));
+        if (subUrl != null && castSubsOn) reqB.setActiveTrackIds(new long[]{1});
+        MediaLoadRequestData req = reqB.build();
         castLoading = true;
         if (live) { // v3.17: relógio do watchdog começa no load
             if (!c.url.equals(castWatchdogUrl)) {
@@ -5519,6 +5938,24 @@ public class MainActivity extends Activity {
         startPlayback();
     }
     void tickCast() {
+        // v3.19: janela ao vivo do receiver (timeshift na TV)
+        try {
+            RemoteMediaClient r = castSession == null ? null : castSession.getRemoteMediaClient();
+            if (r != null && currentCh != null && isLiveForCast(currentCh) && seekRow != null) {
+                long a = r.getApproximateLiveSeekableRangeStart();
+                long b = r.getApproximateLiveSeekableRangeEnd();
+                if (b - a > 30000) {
+                    seekRow.setVisibility(View.VISIBLE);
+                    long behind = Math.max(0, b - remotePosition());
+                    if (!seeking) {
+                        seekBar.setProgress((int) (1000 * Math.max(0, remotePosition() - a) / (b - a)));
+                        timeCur.setText(behind < 8000 ? "AO VIVO" : "-" + fmtTime(behind));
+                        timeLeft.setText(fmtTime(b - a));
+                    }
+                    if (liveEdgeBtn != null) liveEdgeBtn.setVisibility(behind > 8000 ? View.VISIBLE : View.GONE);
+                }
+            }
+        } catch (Exception ignored) {}
         castWatchdogTick();
         long pos = remotePosition(), dur = remoteDuration();
         boolean vod = currentCh.type != TYPE_LIVE && dur > 0;
@@ -5603,6 +6040,31 @@ public class MainActivity extends Activity {
             });
             list.addView(again, lpM(-1, dp(48), 4));
             if (isCasting()) {
+                // v3.19 controles da TV no diálogo (conceito OpenTV)
+                LinearLayout ctl = new LinearLayout(this);
+                Button pp = btn("⏯ Tocar/Pausar", false);
+                pp.setOnClickListener(v -> { remoteToggle(); });
+                Button b10 = btn("−10s", false);
+                b10.setOnClickListener(v -> remoteSeek(Math.max(0, remotePosition() - 10000)));
+                Button f10 = btn("+10s", false);
+                f10.setOnClickListener(v -> remoteSeek(remotePosition() + 10000));
+                ctl.addView(pp, lpW(0, dp(52), 1.4f));
+                ctl.addView(b10, lpW(0, dp(52), 1));
+                ctl.addView(f10, lpW(0, dp(52), 1));
+                list.addView(ctl, lpM(-1, -2, 4));
+                if (!extSubs.isEmpty()) {
+                    Button subT = btn(castSubsOn ? "Legenda na TV: ligada" : "Legenda na TV: desligada", castSubsOn);
+                    subT.setOnClickListener(v -> {
+                        castSubsOn = !castSubsOn;
+                        try {
+                            RemoteMediaClient r = castSession.getRemoteMediaClient();
+                            if (r != null) r.setActiveMediaTracks(castSubsOn ? new long[]{1} : new long[0]);
+                        } catch (Exception e) { log("Cast: alternar legenda falhou: " + e); }
+                        log("Cast: legenda na TV " + (castSubsOn ? "LIGADA" : "desligada"));
+                        fillRef[0].run();
+                    });
+                    list.addView(subT, lpM(-1, dp(52), 4));
+                }
                 // volume da TV
                 TextView volLabel = tv("Volume da TV", 13, MUTED);
                 list.addView(volLabel);
@@ -5662,6 +6124,37 @@ public class MainActivity extends Activity {
                 } catch (Exception e) {
                     log("Legenda externa: ERRO ao ler arquivo " + e);
                     runOnUiThread(() -> toast("Não consegui ler a legenda Detalhes em Logs."));
+                }
+            }).start();
+            return;
+        }
+        if (rq == reqBackupExport && rc == RESULT_OK && d != null) {
+            new Thread(() -> {
+                try {
+                    String json = buildBackupJson();
+                    try (OutputStream out = getContentResolver().openOutputStream(d.getData())) {
+                        if (out == null) throw new IOException("não consegui criar o arquivo");
+                        out.write(json.getBytes("UTF-8"));
+                    }
+                    log("Backup: exportado (" + json.length() + " bytes, contém links das listas)");
+                    runOnUiThread(() -> toast("Backup exportado — guarda como senha"));
+                } catch (Exception e) {
+                    log("Backup: ERRO ao exportar " + e);
+                    runOnUiThread(() -> toast("Não consegui exportar o backup. Detalhes em Logs."));
+                }
+            }).start();
+            return;
+        }
+        if (rq == reqBackupImport && rc == RESULT_OK && d != null) {
+            new Thread(() -> {
+                try {
+                    InputStream in = getContentResolver().openInputStream(d.getData());
+                    if (in == null) throw new IOException("não consegui abrir o arquivo");
+                    applyBackupJson(readAll(in, 20 * 1024 * 1024));
+                } catch (Exception e) {
+                    log("Backup: ERRO ao importar " + e);
+                    runOnUiThread(() -> setInsertStatus(
+                            "Não consegui importar o backup. Motivo: " + e.getMessage(), ERR));
                 }
             }).start();
             return;

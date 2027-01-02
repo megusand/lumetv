@@ -267,3 +267,31 @@ vez para `libs/`, que fica fora do repositório).
   Correção importante: a licença do StreamVault NÃO é MIT; desde
   abril/2026 é a StreamVault Source-Available License
   (Non-Commercial), conforme o README/LICENSE do projeto.
+
+## v3.19 — provedores, backup, timeshift e legenda no Cast
+- Provedores organizados: cada lista salva por link vira um provedor
+  com nome (renomeável), liga/desliga pra atualização automática,
+  última atualização, atualizar só ele e remover (canais ficam).
+  Formato antigo de listas salvas é migrado sem perder nada.
+- Backup/sincronização por arquivo JSON (exportar/importar em
+  Configurações): provedores, favoritos, progresso e ajustes.
+  Importar soma, nunca apaga. O arquivo contém os links das listas
+  (com senha se tiver) — o app avisa antes de exportar.
+- Timeshift no ao vivo: canal HLS com janela seekable ganha barra
+  da janela, indicador de atraso ("-02:30" / "AO VIVO") e botão
+  pra voltar à borda do vivo; pausar continua de onde parou
+  enquanto a fonte guardar a janela. Na TV, a janela do receiver
+  aparece do mesmo jeito. Fonte sem janela = sem barra, sem fingir.
+- Chromecast: legenda externa (.srt/.vtt/OpenSubtitles) agora vai
+  pra TV como faixa de texto WebVTT servida pelo próprio celular
+  na rede local (receiver busca daí; nada sobe pra internet), com
+  estilo legível e liga/desliga no diálogo do Cast, que ganhou
+  também tocar/pausar e −10s/+10s. Carregar legenda já transmitindo
+  recarrega na TV anexando a faixa.
+- Crédito/inspiração: conceitos de vários provedores organizados,
+  sincronização/backup e pausar o ao vivo inspirados no OpenTV
+  (github.com/opentvproject/opentv), projeto de código aberto sob
+  GPL-3.0 (verificado no repositório). Nenhum código foi copiado —
+  a implementação do LumeTV é original, escrita a partir do
+  comportamento/conceito; o crédito fica registrado aqui conforme
+  o espírito da GPL.

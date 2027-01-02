@@ -360,3 +360,24 @@ vez para `libs/`, que fica fora do repositório).
   mover (legenda e controles não escalam) e duplo toque alterna
   zoom 1x/1,8x. Voltar, selos e Cast no topo; seek vermelho com
   bolinha, −10s/+10s, tempo, CC, qualidade e tela cheia na base.
+
+## v3.23 — topo encolhível, episódios acháveis, sem toast de seek
+- Início e Guia: o topo grande (hero/player e prévia do canal)
+  encolhe ao deslizar pra baixo e só volta grande tocando nele;
+  deslizar pra cima navegando não expande. Tocar pra assistir
+  também expande o hero.
+- Série sempre abre o detalhe com episódios agrupados por
+  temporada (inclusive tocando na aba Filmes ou no Continuar
+  assistindo — antes, na aba Filmes, tocava o episódio direto).
+  Player de série ganhou botão de próximo episódio.
+- Sem toast/alerta de −10s/+10s ao avançar/voltar.
+- Ajustes organizado em categorias (Provedores, Listas e guia,
+  Legenda, Backup e sincronização, Sistema), todas minimizadas
+  por padrão; tocar na categoria expande. Importação em andamento
+  abre Listas e guia sozinha pra mostrar progresso/cancelar.
+- Controles do player somem de verdade: a causa era o tick de
+  progresso chamando pokeControls a cada 500ms via
+  onProgressChanged programático, resetando o prazo de sumir pra
+  sempre em VOD. Agora só toque do usuário renova; buffering/
+  pronto/tocando não ressuscitam controle escondido. Toque único
+  esconde/mostra e some sozinho em ~3,5s sem toque.

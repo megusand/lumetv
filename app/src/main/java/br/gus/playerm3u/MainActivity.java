@@ -588,6 +588,11 @@ public class MainActivity extends Activity {
     LinearLayout heroFooter; TextView heroChan, heroProg, heroWhen;
     ProgressBar heroBar; TextView ccBadge, hdBadge;
     LinearLayout guidePreviewBox; Ch guidePreviewCh; int guidePreviewPos = -1;
+    boolean heroCompact = false, guideCompact = false; // v3.23 topo encolhe ao rolar
+    LinearLayout gpActs; FrameLayout gpArt; ImageButton nextEpBtn;
+    int lastListFirst = -1, lastListTop = 0;
+    final Map<String, LinearLayout> settingsBodies = new HashMap<>();
+    final Map<String, TextView> settingsChevrons = new HashMap<>();
     TextView gpName, gpProg, gpWhen, gpSelo; ImageView gpImg; TextView gpLetter;
     ProgressBar gpBar; Button gpWatchBtn, gpFavBtn, gpLiveBtn;
     LinearLayout reservedRow; Button reservedBtn, reservedBackBtn, reservedLockBtn;
@@ -1152,10 +1157,10 @@ public class MainActivity extends Activity {
         playPauseBtn.setColorFilter(Color.BLACK);
         nextBtn = iconBtn(R.drawable.ic_next, "Próximo canal", 52, false);
         prevBtn.setOnClickListener(v -> { pokeControls();
-            if (currentCh != null && currentCh.type != TYPE_LIVE) { seekBy(-10000); toast("−10s"); }
+            if (currentCh != null && currentCh.type != TYPE_LIVE) seekBy(-10000); // v3.23 sem toast
             else zap(-1); });
         nextBtn.setOnClickListener(v -> { pokeControls();
-            if (currentCh != null && currentCh.type != TYPE_LIVE) { seekBy(10000); toast("+10s"); }
+            if (currentCh != null && currentCh.type != TYPE_LIVE) seekBy(10000); // v3.23 sem toast
             else zap(1); });
         playPauseBtn.setOnClickListener(v -> {
             if (isCasting()) { remoteToggle(); pokeControls(); return; }
@@ -1214,7 +1219,10 @@ public class MainActivity extends Activity {
         seekBar.setThumb(thumb);
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar sb, int prog, boolean fromUser) {
-                pokeControls();
+                // v3.23: SÓ toque do usuário renova. O tick() chama
+                // setProgress a cada 500ms; com poke aqui, o timer de
+                // sumir era resetado pra sempre e os botões nunca sumiam.
+                if (fromUser) pokeControls();
                 if (fromUser && player != null && player.getDuration() > 0)
                     timeCur.setText(fmtTime(player.getDuration() * prog / 1000));
             }
@@ -1273,6 +1281,9 @@ public class MainActivity extends Activity {
         aspectBtn = iconBtn(R.drawable.ic_aspect, "Proporção da imagem", 44, false);
         fsBtn = iconBtn(R.drawable.ic_fullscreen, "Tela cheia", 44, false);
         castBtn = iconBtn(R.drawable.ic_cast, "Transmitir para TV (Chromecast)", 44, false);
+        nextEpBtn = iconBtn(R.drawable.ic_next, "Próximo episódio", 44, false);
+        nextEpBtn.setVisibility(View.GONE);
+        nextEpBtn.setOnClickListener(v -> { pokeControls(); playNextEpisode(); });
         favPlayerBtn.setOnClickListener(v -> { pokeControls();
             if (currentCh == null) { toast("Toca algo primeiro"); return; }
             toggleFav(currentCh); syncFavIcon();
@@ -1318,7 +1329,7 @@ public class MainActivity extends Activity {
         // Botões com peso: dividem a largura disponível em qualquer tela/
         // fonte, alvo de toque >=48dp em telas comuns e NENHUM cortado.
         overlayIconBtns = new ImageButton[]{favPlayerBtn, qualityBtn, subMenuBtn,
-                liveCapBtn, aspectBtn, pipBtn, fsBtn};
+                liveCapBtn, aspectBtn, nextEpBtn, pipBtn, fsBtn};
         for (ImageButton b : overlayIconBtns) {
             LinearLayout.LayoutParams bp = lpW(0, dp(52), 1); bp.leftMargin = dp(2);
             b.setMinimumWidth(dp(44)); b.setMinimumHeight(dp(52));
@@ -1406,6 +1417,10 @@ public class MainActivity extends Activity {
             }
             @Override public boolean onSingleTapConfirmed(MotionEvent e) {
                 if (pinch.isInProgress()) return true;
+                // v3.23: hero encolhido só volta grande tocando nele
+                if (heroCompact && !fullscreen && navDest == 0) {
+                    setHeroCompact(false); pokeControls(); return true;
+                }
                 if (controlsVisible) {
                     handler.removeCallbacks(hideControlsTask);
                     setControlsVisible(false);
@@ -1431,6 +1446,11 @@ public class MainActivity extends Activity {
         homeRowsScroll = new ScrollView(this);
         homeRowsScroll.setVerticalScrollBarEnabled(false);
         homeRowsScroll.addView(homeRows);
+        // v3.23: deslizar pra baixo (conteúdo sobe) encolhe o hero;
+        // deslizar pra cima NÃO expande — só tocar no hero expande.
+        homeRowsScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            if (y > oy + dp(6) && y > dp(30)) setHeroCompact(true);
+        });
         pagePlayer.addView(homeRowsScroll, lpW(-1, 0, 1));
     }
 
@@ -1462,6 +1482,12 @@ public class MainActivity extends Activity {
                     .withEndAction(() -> {
                         if (!controlsVisible) overlayControls.setVisibility(View.INVISIBLE);
                     }).start();
+            handler.postDelayed(() -> {
+                if (!controlsVisible && overlayControls != null) {
+                    overlayControls.setAlpha(0f);
+                    overlayControls.setVisibility(View.INVISIBLE);
+                }
+            }, 300);
             updateHeroFooter();
         }
     }
@@ -1472,6 +1498,13 @@ public class MainActivity extends Activity {
     void pokeControls() {
         if (inPip) return;
         setControlsVisible(true);
+        handler.removeCallbacks(hideControlsTask);
+        handler.postDelayed(hideControlsTask, 3500);
+    }
+    /** Renova o prazo de sumir sem mostrar de novo (eventos do player:
+     *  buffering/pronto/tocando não são toque do usuário). */
+    void pokeControlsIfVisible() {
+        if (inPip || !controlsVisible) return;
         handler.removeCallbacks(hideControlsTask);
         handler.postDelayed(hideControlsTask, 3500);
     }
@@ -1708,7 +1741,7 @@ public class MainActivity extends Activity {
                 updateKeepScreenOn();
                 if (state == Player.STATE_BUFFERING) {
                     showStatus("Carregando…", TEXT, false);
-                    pokeControls();
+                    pokeControlsIfVisible();
                 } else if (state == Player.STATE_READY) {
                     // v3.4: tocar 2s e cair não zera o contador — senão o
                     // backoff nunca cresce e vira churn de reconexão.
@@ -1732,7 +1765,7 @@ public class MainActivity extends Activity {
                             ? "Legenda disponível (" + subs + (subs == 1 ? " faixa" : " faixas") + ")"
                             : "Sem faixa de legenda neste canal",
                             subs > 0 ? OK : WARN, true);
-                    pokeControls();
+                    pokeControlsIfVisible();
                     log("Player: tocando (ExoPlayer), faixas de legenda=" + subs);
                     markHealth(currentCh, 1);
                 } else if (state == Player.STATE_ENDED) {
@@ -1749,7 +1782,7 @@ public class MainActivity extends Activity {
             @Override public void onIsPlayingChanged(boolean isPlaying) {
                 updateKeepScreenOn();
                 playPauseBtn.setImageResource(isPlaying ? R.drawable.ic_pause : R.drawable.ic_play);
-                pokeControls(); // some sozinho em ~3,5s mesmo pausado
+                pokeControlsIfVisible(); // não ressuscita controle escondido
                 if (!isPlaying) saveProgress(true);
             }
             @Override public void onPlayerError(PlaybackException error) {
@@ -1763,14 +1796,14 @@ public class MainActivity extends Activity {
                     int wait = retryCount * 2;
                     showStatus("Conexão falhou. Tentando de novo em "
                             + wait + "s (" + retryCount + "/3)…", WARN, false);
-                    setControlsVisible(true);
+                    pokeControls();
                     log("Player: nova tentativa " + retryCount + "/3 em " + wait + "s");
                     retryTask = () -> startPlayback();
                     handler.postDelayed(retryTask, wait * 1000L);
                 } else {
                     markHealth(currentCh, 2);
                     showStatus("Não deu play. " + humanPlayerError(error), ERR, false);
-                    setControlsVisible(true);
+                    pokeControls();
                     if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
                 }
             }
@@ -1900,7 +1933,7 @@ public class MainActivity extends Activity {
             // Estúdio Visual: player da Home em retrato = 300dp aprovados
             boolean portrait = getResources().getConfiguration().orientation
                     == android.content.res.Configuration.ORIENTATION_PORTRAIT;
-            int wantH = portrait ? dp(HOME_PLAYER_H_DP) : Math.round(fw / ratio);
+            int wantH = portrait ? dp(heroCompact ? 158 : HOME_PLAYER_H_DP) : Math.round(fw / ratio);
             LinearLayout.LayoutParams clp =
                     (LinearLayout.LayoutParams) videoFrame.getLayoutParams();
             if (clp != null && (clp.weight != 0 || Math.abs(fh - wantH) > 2)) {
@@ -2319,7 +2352,7 @@ public class MainActivity extends Activity {
                     (LinearLayout.LayoutParams) videoFrame.getLayoutParams();
             if (flp != null) {
                 flp.topMargin = fullscreen ? 0 : dp(12);
-                flp.width = -1; flp.height = fullscreen ? 0 : dp(HOME_PLAYER_H_DP); flp.weight = fullscreen ? 1 : 0;
+                flp.width = -1; flp.height = fullscreen ? 0 : dp(heroCompact ? 158 : HOME_PLAYER_H_DP); flp.weight = fullscreen ? 1 : 0;
                 videoFrame.setLayoutParams(flp);
             }
             videoFrame.requestLayout();
@@ -3069,6 +3102,18 @@ public class MainActivity extends Activity {
         list.setFastScrollEnabled(true);
         list.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         pageChannels.addView(list, lpW(-1, 0, 1));
+        // v3.23: rolar a lista pra baixo encolhe a prévia do Guia;
+        // rolar pra cima NÃO expande — só tocar na prévia expande.
+        list.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            public void onScrollStateChanged(android.widget.AbsListView v, int st) {}
+            public void onScroll(android.widget.AbsListView v, int first, int vis, int total) {
+                int top = v.getChildCount() > 0 ? v.getChildAt(0).getTop() : 0;
+                boolean down = first > lastListFirst
+                        || (first == lastListFirst && top < lastListTop - dp(6));
+                if (down && navDest == 1 && (first > 0 || top < -dp(30))) setGuideCompact(true);
+                lastListFirst = first; lastListTop = top;
+            }
+        });
         list.setOnItemClickListener((p, v, pos, id) -> {
             Ch c = pageItem(pos);
             if (c == null) return;
@@ -3080,7 +3125,7 @@ public class MainActivity extends Activity {
             } else if (navDest == 1 && !adultMode && c.type == TYPE_LIVE
                     && seriesKey == null) {
                 selectGuideChannel(c, pos);
-            } else if (c.type == TYPE_SERIES && seriesKey == null && selType != 1) {
+            } else if (c.type == TYPE_SERIES && seriesKey == null) { // v3.23 série sempre abre episódios
                 showDetail(c);
             } else if (c.type == TYPE_MOVIE && seriesKey == null) {
                 showDetail(c);
@@ -4186,6 +4231,80 @@ public class MainActivity extends Activity {
         return v;
     }
 
+    /** v3.23: Ajustes em categorias colapsadas por padrão. Agrupa os
+     *  cartões que já estavam sob cada groupLabel num corpo escondido;
+     *  tocar no cabeçalho da categoria expande/colapsa. Nenhuma função
+     *  sai — só muda o que está aberto na tela. */
+    void collapseSettingsCategories() {
+        java.util.List<View> kids = new ArrayList<>();
+        for (int i = 0; i < pageInsert.getChildCount(); i++)
+            kids.add(pageInsert.getChildAt(i));
+        pageInsert.removeAllViews();
+        String cat = null;
+        LinearLayout body = null;
+        Map<String, String> subs = new HashMap<>();
+        subs.put("PROVEDORES", "Listas salvas e atualização");
+        subs.put("LISTAS E GUIA", "Adicionar lista, GitHub, filtro e EPG");
+        subs.put("LEGENDA", "Sempre ligada, tamanho e fundo");
+        subs.put("BACKUP E SINCRONIZAÇÃO", "Exportar e importar arquivo");
+        subs.put("SISTEMA", "Atualizações, logs e área reservada");
+        Map<String, String> names = new HashMap<>();
+        names.put("PROVEDORES", "Provedores");
+        names.put("LISTAS E GUIA", "Listas e guia");
+        names.put("LEGENDA", "Legenda");
+        names.put("BACKUP E SINCRONIZAÇÃO", "Backup e sincronização");
+        names.put("SISTEMA", "Sistema");
+        for (View k : kids) {
+            boolean isLabel = k instanceof TextView
+                    && subs.containsKey(((TextView) k).getText().toString());
+            if (isLabel) {
+                cat = ((TextView) k).getText().toString();
+                final String fcat = cat;
+                LinearLayout head = new LinearLayout(this);
+                head.setGravity(Gravity.CENTER_VERTICAL);
+                head.setBackground(cardBg());
+                head.setPadding(dp(16), dp(14), dp(16), dp(14));
+                head.setContentDescription("Categoria " + names.get(cat)
+                        + ", toca pra abrir ou fechar");
+                LinearLayout col = new LinearLayout(this);
+                col.setOrientation(LinearLayout.VERTICAL);
+                TextView t = tv(names.get(cat), 17, TEXT);
+                t.setTypeface(null, Typeface.BOLD); t.setPadding(0, 0, 0, 0);
+                t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END);
+                col.addView(t);
+                TextView st = tv(subs.get(cat), 13, TEXT3);
+                st.setPadding(0, dp(2), 0, 0);
+                st.setSingleLine(true); st.setEllipsize(TextUtils.TruncateAt.END);
+                col.addView(st);
+                head.addView(col, lpW(0, -2, 1));
+                TextView chev = tv("▸", 20, ACCENT_SOFT);
+                chev.setTypeface(null, Typeface.BOLD); chev.setPadding(dp(10), 0, 0, 0);
+                head.addView(chev);
+                settingsChevrons.put(cat, chev);
+                body = new LinearLayout(this);
+                body.setOrientation(LinearLayout.VERTICAL);
+                body.setVisibility(View.GONE); // minimizado por padrão
+                settingsBodies.put(cat, body);
+                final LinearLayout fbody = body;
+                head.setOnClickListener(v -> setSettingsCategoryOpen(fcat,
+                        fbody.getVisibility() != View.VISIBLE));
+                LinearLayout.LayoutParams hp = lpM(-1, -2, 12);
+                pageInsert.addView(head, hp);
+                pageInsert.addView(body, lpM(-1, -2, 8));
+            } else if (body != null && cat != null) {
+                body.addView(k, lpM(-1, -2, 8));
+            } else {
+                pageInsert.addView(k);
+            }
+        }
+    }
+    void setSettingsCategoryOpen(String cat, boolean open) {
+        LinearLayout b = settingsBodies.get(cat);
+        if (b == null) return;
+        b.setVisibility(open ? View.VISIBLE : View.GONE);
+        TextView chev = settingsChevrons.get(cat);
+        if (chev != null) chev.setText(open ? "▾" : "▸");
+    }
     void buildInsert() {
         pageInsert = new LinearLayout(this);
         pageInsert.setOrientation(LinearLayout.VERTICAL);
@@ -4199,7 +4318,7 @@ public class MainActivity extends Activity {
         h.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
         h.setPadding(0, dp(6), 0, 0);
         pageInsert.addView(h);
-        TextView sub = tv("Provedores, listas, legenda e backup. "
+        TextView sub = tv("Toca numa categoria pra abrir. Provedores, listas, legenda e backup. "
                 + "Tua lista fica salva só neste celular.", 14, TEXT2);
         sub.setPadding(0, dp(2), 0, 0);
         pageInsert.addView(sub);
@@ -4511,6 +4630,7 @@ public class MainActivity extends Activity {
         pinBtn.setOnClickListener(v -> managePin());
         sysCard.addView(pinBtn, lpM(-1, -2, 8));
         pageInsert.addView(sysCard);
+        collapseSettingsCategories(); // v3.23 tudo minimizado por padrão
         for (EditText e : new EditText[]{urlIn, ghIn, pasteIn, customNamesIn, epgUrlIn}) {
             GradientDrawable fieldBg = rounded(CARD, CORNER_DP);
             fieldBg.setStroke(dp(1), BORDER);
@@ -5287,6 +5407,7 @@ public class MainActivity extends Activity {
         boolean busy = job != null;
         boolean failed = !busy && persisted != null && "failed".equals(persisted.state);
         if (progress != null) progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+        if (busy || failed) setSettingsCategoryOpen("LISTAS E GUIA", true);
         if (cancelImportBtn != null) {
             cancelImportBtn.setVisibility(busy || failed ? View.VISIBLE : View.GONE);
             if (busy) {
@@ -7179,6 +7300,7 @@ public class MainActivity extends Activity {
         }
         navDest = 0;
         show(pagePlayer);
+        setHeroCompact(false); // tocar pra assistir expande o hero
         resetVideoZoom();
         if (c.type == TYPE_LIVE && c.variants > 1) {
             List<Ch> vars = variantsOf(c);
@@ -7226,6 +7348,7 @@ public class MainActivity extends Activity {
         updatePlayerBadges();
         if (seekRow != null) seekRow.setVisibility(c.type != TYPE_LIVE ? View.VISIBLE : View.GONE);
         if (qualityBtn != null) qualityBtn.setVisibility(c.type == TYPE_LIVE ? View.VISIBLE : View.GONE);
+        if (nextEpBtn != null) nextEpBtn.setVisibility(c.type == TYPE_SERIES ? View.VISIBLE : View.GONE);
         prefs.edit().putString("lastName", c.name).putString("lastUrl", c.url).apply();
         startPlayback();
     }
@@ -8797,7 +8920,7 @@ public class MainActivity extends Activity {
         // ações pílula
         LinearLayout acts = new LinearLayout(this);
         acts.setPadding(dp(20), dp(16), dp(20), 0);
-        Button watch = btn("▶ Assistir", false);
+        Button watch = btn(c.type == TYPE_SERIES ? "▶ Assistir episódio" : "▶ Assistir", false);
         watch.setBackground(pillBg(Color.WHITE, 0));
         watch.setTextColor(Color.BLACK);
         watch.setTypeface(null, Typeface.BOLD);
@@ -8820,18 +8943,37 @@ public class MainActivity extends Activity {
         box.addView(acts);
         // episódios
         if (c.type == TYPE_SERIES) {
-            List<Ch> eps = episodesOf(c, 80);
+            List<Ch> eps = episodesOf(c, 300);
+            if (eps.isEmpty()) {
+                TextView eh = tv("Episódios", 18, TEXT);
+                eh.setTypeface(null, Typeface.BOLD);
+                eh.setPadding(dp(20), dp(28), dp(20), dp(8));
+                box.addView(eh);
+                TextView none = tv("Só achei este episódio na tua lista. "
+                        + "Se a série tiver outros, eles aparecem aqui agrupados por temporada.", 14, TEXT2);
+                none.setPadding(dp(20), 0, dp(20), 0);
+                box.addView(none);
+            }
             if (!eps.isEmpty()) {
                 TextView eh = tv("Episódios", 18, TEXT);
                 eh.setTypeface(null, Typeface.BOLD);
                 eh.setPadding(dp(20), dp(28), dp(20), dp(8));
                 box.addView(eh);
+                int lastSeason = -1;
                 for (Ch ep : eps) {
+                    if (ep.season != lastSeason) {
+                        lastSeason = ep.season;
+                        TextView sh2 = tv(ep.season > 0 ? "Temporada " + ep.season : "Episódios", 15, ACCENT_SOFT);
+                        sh2.setTypeface(null, Typeface.BOLD);
+                        sh2.setPadding(dp(20), dp(14), dp(20), dp(4));
+                        box.addView(sh2);
+                    }
                     LinearLayout row = new LinearLayout(this);
                     row.setGravity(Gravity.CENTER_VERTICAL);
                     row.setBackground(cardBg());
                     row.setPadding(dp(14), dp(12), dp(14), dp(12));
-                    TextView se = tv("T" + ep.season + " E" + ep.episode, 13, ACCENT_SOFT);
+                    boolean isCurEp = currentCh != null && ep.url.equals(currentCh.url);
+                    TextView se = tv((isCurEp ? "▶ " : "") + "T" + ep.season + " E" + ep.episode, 13, ACCENT_SOFT);
                     se.setTypeface(null, Typeface.BOLD);
                     se.setSingleLine(true);
                     se.setPadding(0, 0, dp(12), 0);
@@ -8964,6 +9106,62 @@ public class MainActivity extends Activity {
         play(c);
     }
 
+    // ---------- v3.23 topo encolhível + próximo episódio ----------
+    void setHeroCompact(boolean compact) {
+        if (heroCompact == compact || fullscreen || inPip || videoFrame == null) return;
+        heroCompact = compact;
+        int from = videoFrame.getHeight();
+        int to = dp(compact ? 158 : HOME_PLAYER_H_DP);
+        if (from <= 0) from = to;
+        android.animation.ValueAnimator anim =
+                android.animation.ValueAnimator.ofInt(from, to);
+        anim.setDuration(220);
+        anim.addUpdateListener(a -> {
+            LinearLayout.LayoutParams lp =
+                    (LinearLayout.LayoutParams) videoFrame.getLayoutParams();
+            if (lp != null) { lp.height = (Integer) a.getAnimatedValue(); lp.weight = 0;
+                videoFrame.setLayoutParams(lp); }
+        });
+        anim.start();
+        if (compact) setControlsVisible(false);
+        log("Início: hero " + (compact ? "encolheu ao rolar" : "expandiu no toque"));
+    }
+    void setGuideCompact(boolean compact) {
+        if (guideCompact == compact || guidePreviewBox == null) return;
+        guideCompact = compact;
+        if (gpActs != null) gpActs.setVisibility(compact ? View.GONE : View.VISIBLE);
+        if (gpWhen != null) gpWhen.setVisibility(compact ? View.GONE : View.VISIBLE);
+        if (gpProg != null) gpProg.setMaxLines(compact ? 1 : 2);
+        if (gpArt != null) {
+            LinearLayout.LayoutParams alp =
+                    (LinearLayout.LayoutParams) gpArt.getLayoutParams();
+            if (alp != null) { alp.width = dp(compact ? 56 : 96);
+                alp.height = dp(compact ? 42 : 72); gpArt.setLayoutParams(alp); }
+        }
+        guidePreviewBox.setPadding(dp(14), dp(compact ? 10 : 14),
+                dp(14), dp(compact ? 10 : 14));
+        updateGuidePreview();
+        log("Guia: prévia " + (compact ? "encolheu ao rolar" : "expandiu no toque"));
+    }
+    Ch nextEpisodeOf(Ch c) {
+        if (c == null || c.type != TYPE_SERIES) return null;
+        classifyInto(c);
+        List<Ch> eps = episodesOf(c, 1000);
+        for (int i = 0; i < eps.size(); i++)
+            if (eps.get(i).url.equals(c.url))
+                return i + 1 < eps.size() ? eps.get(i + 1) : null;
+        // episódio atual fora da lista agrupada: próximo pela ordem T/E
+        for (Ch ep : eps)
+            if (ep.season > c.season
+                    || (ep.season == c.season && ep.episode > c.episode)) return ep;
+        return null;
+    }
+    void playNextEpisode() {
+        Ch nxt = nextEpisodeOf(currentCh);
+        if (nxt == null) { toast("Não tem próximo episódio na tua lista"); return; }
+        log("Player: próximo episódio T" + nxt.season + " E" + nxt.episode);
+        play(nxt);
+    }
     void refreshHomeRows(boolean force) {
         if (homeRows == null || db == null) return;
         long now = System.currentTimeMillis();
@@ -9332,7 +9530,7 @@ public class MainActivity extends Activity {
         guidePreviewBox.setBackground(cardBg());
         guidePreviewBox.setPadding(dp(14), dp(14), dp(14), dp(14));
         LinearLayout top = new LinearLayout(this);
-        FrameLayout art = new FrameLayout(this);
+        FrameLayout art = new FrameLayout(this); gpArt = art;
         art.setBackground(rounded(SURFACE2, 10));
         art.setClipToOutline(true);
         gpLetter = tv("?", 30, ACCENT_SOFT);
@@ -9377,7 +9575,7 @@ public class MainActivity extends Activity {
                 android.content.res.ColorStateList.valueOf(SURFACE2));
         LinearLayout.LayoutParams barLp = lp(-1, dp(4)); barLp.topMargin = dp(10);
         guidePreviewBox.addView(gpBar, barLp);
-        LinearLayout acts = new LinearLayout(this);
+        LinearLayout acts = new LinearLayout(this); gpActs = acts;
         gpWatchBtn = btn("▶ Assistir", false);
         gpWatchBtn.setBackground(pillBg(Color.WHITE, 0));
         gpWatchBtn.setTextColor(Color.BLACK);
@@ -9414,6 +9612,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams glLp = lpW(0, dp(48), 1.1f); glLp.leftMargin = dp(8);
         acts.addView(gpLiveBtn, glLp);
         guidePreviewBox.addView(acts, lpM(-1, -2, 12));
+        guidePreviewBox.setOnClickListener(v -> { if (guideCompact) setGuideCompact(false); });
         guidePreviewBox.setVisibility(View.GONE);
     }
     void selectGuideChannel(Ch c, int pos) {
@@ -9468,7 +9667,7 @@ public class MainActivity extends Activity {
         gpWhen.setText(when);
         long now = System.currentTimeMillis();
         boolean barOn = c.epgStop > c.epgStart && now >= c.epgStart && now < c.epgStop;
-        gpBar.setVisibility(barOn ? View.VISIBLE : View.GONE);
+        gpBar.setVisibility(barOn && !guideCompact ? View.VISIBLE : View.GONE);
         if (barOn) gpBar.setProgress((int) (1000L * (now - c.epgStart) / (c.epgStop - c.epgStart)));
         gpFavBtn.setText(c.fav ? "★ Favoritado" : "Favoritar");
         boolean isCurrent = currentCh != null && c.url.equals(currentCh.url);

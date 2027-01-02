@@ -233,3 +233,10 @@ vez para `libs/`, que fica fora do repositório).
   1x/dia ao abrir reimportam somando e deduplicando por link do
   canal, sem apagar favoritos. Log mostra lidos/novos/já existiam
   por lista (link mascarado).
+
+## v3.17 — watchdog do Cast ao vivo
+- Canal ao vivo na TV que fica em buffering/idle (ou com a posição
+  congelada) por mais de 10s é recarregado sozinho (mesmo HLS), até
+  5 vezes; se não firmar, desce de qualidade/fonte variante sem
+  repetir fonte tentada. Pausa do usuário nunca dispara; tocando
+  estável por 30s zera os contadores. Cada recarga/descida vai pro log.

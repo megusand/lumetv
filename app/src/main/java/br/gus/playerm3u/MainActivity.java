@@ -55,8 +55,8 @@ import com.google.android.gms.common.images.WebImage;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.16";
-    static final int VERSION_CODE = 30;
+    static final String VERSION = "3.17";
+    static final int VERSION_CODE = 31;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -481,6 +481,15 @@ public class MainActivity extends Activity {
     int castReconnectAttempts = 0; String castLastDeviceName = "";
     Runnable castReconnectTask; PowerManager.WakeLock castWakeLock;
     String lastCastStatusLog = "";
+    // v3.17: watchdog do Cast ao vivo — receiver em buffering/idle (ou
+    // posição congelada) por >10s recarrega o mesmo canal HLS, até 5x;
+    // depois desce de qualidade/fonte variante. No celular a reconexão
+    // já voltava sozinha; na TV ninguém recarregava (relato do Theus).
+    long castStallSince = 0, castPlayingSince = 0;
+    long castLastPos = -1, castLastPosChangeAt = 0;
+    int castWatchdogReloads = 0, castWatchdogDescents = 0;
+    String castWatchdogUrl = "", castWatchdogGaveUpUrl = "";
+    final java.util.Set<String> castWatchdogTried = new java.util.HashSet<>();
     int aspectMode = 0; // v3.5: 0=Ajustar (nada cortado) 1=Preencher 2=Esticar
     Button fsExitBtn;
     SeekBar seekBar; TextView timeCur, timeLeft; boolean seeking = false;
@@ -1578,6 +1587,7 @@ public class MainActivity extends Activity {
     }
 
     void stopPlayback(boolean byUser) {
+        resetCastWatchdog();
         saveProgress(true);
         if (retryTask != null) handler.removeCallbacks(retryTask);
         currentCh = null;
@@ -4814,6 +4824,7 @@ public class MainActivity extends Activity {
         currentPos = pos;
         retryCount = 0;
         liveReconnects = 0;
+        resetCastWatchdog();
         hlsSwapTried = false;
         reconnectPending = false;
         if (retryTask != null) handler.removeCallbacks(retryTask);
@@ -5140,6 +5151,13 @@ public class MainActivity extends Activity {
                 .setCurrentTime(Math.max(0, posMs))
                 .build();
         castLoading = true;
+        if (live) { // v3.17: relógio do watchdog começa no load
+            if (!c.url.equals(castWatchdogUrl)) {
+                castWatchdogUrl = c.url; castWatchdogReloads = 0;
+            }
+            castStallSince = System.currentTimeMillis();
+            castPlayingSince = 0; castLastPos = -1;
+        }
         showStatus("Enviando para " + castDeviceName + "…", TEXT, false);
         log("Cast: carregando " + c.name + " [" + maskUrl(url) + "] tipo="
                 + castContentType(url) + " pos=" + fmtTime(posMs)
@@ -5178,6 +5196,140 @@ public class MainActivity extends Activity {
             syncCastUi();
         });
         syncPlayerMode(); pokeControls();
+    }
+
+
+    void resetCastWatchdog() {
+        castStallSince = 0; castPlayingSince = 0;
+        castLastPos = -1; castLastPosChangeAt = 0;
+        castWatchdogReloads = 0; castWatchdogDescents = 0;
+        castWatchdogUrl = ""; castWatchdogGaveUpUrl = "";
+        castWatchdogTried.clear();
+    }
+
+    /** v3.17: vigia o receiver enquanto canal ao vivo transmite.
+     *  Buffering/loading/idle (ou PLAYING com posição congelada) por
+     *  mais de 10s = recarrega o mesmo canal (HLS) até 5 vezes; se
+     *  continuar travando, desce de qualidade/fonte variante (sem
+     *  repetir fonte já tentada). Tocando estável por 30s zera tudo.
+     *  Pausa do usuário nunca dispara. */
+    void castWatchdogTick() {
+        try {
+            if (!isCasting() || currentCh == null || castUserDisconnect
+                    || castReconnectTask != null || !isLiveForCast(currentCh)) return;
+            if (currentCh.url != null && currentCh.url.equals(castWatchdogGaveUpUrl)) return;
+            long now = System.currentTimeMillis();
+            RemoteMediaClient rmc = castSession.getRemoteMediaClient();
+            MediaStatus st = rmc == null ? null : rmc.getMediaStatus();
+            int state = st == null ? MediaStatus.PLAYER_STATE_UNKNOWN : st.getPlayerState();
+            int idle = st == null ? MediaStatus.IDLE_REASON_NONE : st.getIdleReason();
+            long pos = remotePosition();
+            if (state == MediaStatus.PLAYER_STATE_PAUSED) {
+                castStallSince = 0; castPlayingSince = 0; return;
+            }
+            if (state == MediaStatus.PLAYER_STATE_PLAYING) {
+                if (castLastPos < 0 || Math.abs(pos - castLastPos) > 500) {
+                    castLastPos = pos; castLastPosChangeAt = now;
+                }
+                boolean frozen = castLastPosChangeAt > 0
+                        && now - castLastPosChangeAt > 12000;
+                if (!frozen) {
+                    castStallSince = 0;
+                    if (castPlayingSince == 0) castPlayingSince = now;
+                    if (now - castPlayingSince > 30000
+                            && (castWatchdogReloads > 0 || castWatchdogDescents > 0)) {
+                        log("Cast watchdog: canal estável há 30s na TV, zerando contadores"
+                                + " (recargas=" + castWatchdogReloads
+                                + " descidas=" + castWatchdogDescents + ")");
+                        castWatchdogReloads = 0; castWatchdogDescents = 0;
+                        castWatchdogTried.clear();
+                    }
+                    return;
+                }
+                log("Cast watchdog: posição congelada na TV há "
+                        + ((now - castLastPosChangeAt) / 1000) + "s (pos=" + fmtTime(pos) + ")");
+                castWatchdogAct("posição congelada");
+                return;
+            }
+            // BUFFERING / LOADING / IDLE / UNKNOWN: relógio da trava
+            castPlayingSince = 0;
+            if (castStallSince == 0) { castStallSince = now; return; }
+            long stalled = now - castStallSince;
+            if (stalled < 10000) return;
+            log("Cast watchdog: receiver travado há " + (stalled / 1000)
+                    + "s playerState=" + state + " idleReason=" + idle
+                    + " canal=" + currentCh.name);
+            castWatchdogAct("buffering/idle " + (stalled / 1000) + "s");
+        } catch (Throwable e) {
+            log("Cast watchdog: erro (segue sem vigia neste tick): " + e);
+        }
+    }
+
+    void castWatchdogAct(String motivo) {
+        if (!isCasting() || currentCh == null) return;
+        castStallSince = System.currentTimeMillis(); // próximo prazo: +10s
+        castLastPos = -1; castLastPosChangeAt = 0;
+        if (castWatchdogReloads < 5) {
+            castWatchdogReloads++;
+            log("Cast watchdog: recarregando mesmo canal HLS (" + motivo + ") tentativa "
+                    + castWatchdogReloads + "/5 — " + currentCh.name);
+            showStatus("Canal travou na TV. Recarregando… ("
+                    + castWatchdogReloads + "/5)", WARN, false);
+            loadOnCast(currentCh, 0);
+            return;
+        }
+        // 5 recargas não resolveram: desce de qualidade/fonte
+        castWatchdogTried.add(currentCh.url);
+        Ch next = pickCastDescendVariant(currentCh);
+        if (next == null) {
+            castWatchdogGaveUpUrl = currentCh.url;
+            log("Cast watchdog: desisti após 5 recargas e "
+                    + castWatchdogDescents + " descida(s), sem outra fonte — "
+                    + currentCh.name + " (fonte fraca; troca de canal ou de fonte em Qualidade)");
+            showStatus("Canal não firmou na TV. Troca de canal ou de fonte em Qualidade.",
+                    ERR, false);
+            setControlsVisible(true);
+            return;
+        }
+        castWatchdogDescents++;
+        castWatchdogReloads = 0;
+        next.fav = currentCh.fav;
+        log("Cast watchdog: descendo de fonte rank " + qualityRank(currentCh)
+                + " -> " + qualityRank(next) + " (" + currentCh.name
+                + " -> " + next.name + ") descida " + castWatchdogDescents);
+        showStatus("Descendo a qualidade na TV: " + next.name, WARN, false);
+        currentCh = next;
+        castWatchdogUrl = next.url;
+        if (playerTitle != null) playerTitle.setText(next.name);
+        nowPlaying.setText("▶ " + next.name);
+        prefs.edit().putString("lastName", next.name)
+                .putString("lastUrl", next.url).apply();
+        loadOnCast(next, 0);
+    }
+
+    /** Melhor variante ainda não tentada: prefere rank menor que o atual
+     *  (o maior entre os menores), depois rank igual/menor, HLS e com
+     *  sinal na frente; nunca repete fonte já tentada pelo watchdog. */
+    Ch pickCastDescendVariant(Ch cur) {
+        List<Ch> vars = variantsOf(cur);
+        if (vars.size() <= 1) return null;
+        int curRank = qualityRank(cur);
+        Ch best = null; int bestScore = Integer.MIN_VALUE;
+        for (Ch v : vars) {
+            if (v.url == null || v.url.equals(cur.url)
+                    || castWatchdogTried.contains(v.url)) continue;
+            int r = qualityRank(v);
+            int score = 0;
+            if (r < curRank) score += 1000 + r * 10;       // descer um degrau
+            else if (r == curRank) score += 500;            // outra fonte igual
+            else score += r;                                // subir: último caso
+            if (v.url.contains(".m3u8")) score += 50;
+            if (v.health == 1) score += 30;
+            if (v.health == 2) score -= 200;
+            if (score > bestScore) { bestScore = score; best = v; }
+        }
+        if (best != null) best.variants = vars.size();
+        return best;
     }
 
     long remotePosition() {
@@ -5234,6 +5386,7 @@ public class MainActivity extends Activity {
         startPlayback();
     }
     void tickCast() {
+        castWatchdogTick();
         long pos = remotePosition(), dur = remoteDuration();
         boolean vod = currentCh.type != TYPE_LIVE && dur > 0;
         if (seekRow != null) seekRow.setVisibility(vod ? View.VISIBLE : View.GONE);
@@ -5339,7 +5492,7 @@ public class MainActivity extends Activity {
                 list.addView(vol, lpM(-1, dp(44), 2));
                 Button disc = btn("Desconectar da TV", true);
                 disc.setOnClickListener(v -> {
-                    castUserDisconnect = true; castReconnectAttempts = 0;
+                    castUserDisconnect = true; castReconnectAttempts = 0; resetCastWatchdog();
                     if (castReconnectTask != null) { handler.removeCallbacks(castReconnectTask); castReconnectTask = null; }
                     saveCastProgress();
                     castContext.getSessionManager().endCurrentSession(true);

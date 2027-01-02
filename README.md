@@ -295,3 +295,15 @@ vez para `libs/`, que fica fora do repositório).
   a implementação do LumeTV é original, escrita a partir do
   comportamento/conceito; o crédito fica registrado aqui conforme
   o espírito da GPL.
+
+## v3.20 — provedor GitHub genérico
+- Em Configurações, cola o link de um repositório, pasta ou arquivo
+  .m3u/.m3u8 do GitHub (github.com ou raw.githubusercontent.com).
+  O app lista os arquivos de lista pela API pública do GitHub,
+  importa e guarda como provedor.
+- Na atualização das listas salvas (manual ou automática 1x/dia),
+  compara o sha de cada arquivo: só baixa de novo o que mudou lá.
+  Arquivo sem mudança é pulado (log registra).
+- Nenhum repositório vem embutido ou indicado; só o que o usuário
+  cola. Repositório precisa ser público (API sem login, com limite
+  de consultas do GitHub). Teto de 50 arquivos de lista por provedor.

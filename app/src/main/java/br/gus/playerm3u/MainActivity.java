@@ -59,8 +59,8 @@ import com.google.android.gms.common.images.WebImage;
  * Interface e estados seguem design_interface_aprendizado.py (checklist LumeTV).
  */
 public class MainActivity extends Activity {
-    static final String VERSION = "3.19";
-    static final int VERSION_CODE = 33;
+    static final String VERSION = "3.20";
+    static final int VERSION_CODE = 34;
 
     // Paleta v3.6 premium (pedido do Gus, linguagem de streaming sem
     // copiar marca/asset de ninguém): preto #080808, vermelho #E50914,
@@ -3571,6 +3571,26 @@ public class MainActivity extends Activity {
         providersBox.setOrientation(LinearLayout.VERTICAL);
         pageInsert.addView(providersBox, lpM(-1, -2, 4));
         updateSavedListsUi();
+        // v3.20: provedor GitHub genérico (repositório/pasta/arquivo do usuário)
+        LinearLayout ghCard = new LinearLayout(this);
+        ghCard.setOrientation(LinearLayout.VERTICAL);
+        ghCard.setBackground(rounded(SURFACE, CORNER_DP));
+        ghCard.setPadding(dp(14), dp(12), dp(14), dp(14));
+        TextView ghH = tv("Listas de um repositório do GitHub", 19, TEXT);
+        ghH.setTypeface(null, Typeface.BOLD);
+        ghCard.addView(ghH);
+        ghCard.addView(tv("Cola o link de um repositório, de uma pasta ou de um arquivo "
+                + ".m3u/.m3u8 do GitHub. O app acha os arquivos de lista, importa e guarda "
+                + "como provedor: quando um arquivo muda lá, ele atualiza aqui junto com as "
+                + "listas salvas. Nenhum repositório vem embutido.", 15, MUTED));
+        EditText ghIn = et("https://github.com/dono/repositorio");
+        ghIn.setSingleLine(false); ghIn.setMinLines(2);
+        ghIn.setInputType(InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        ghCard.addView(ghIn, lpM(-1, -2, 8));
+        Button ghBtn = btn("Conectar e importar do GitHub", true);
+        ghBtn.setOnClickListener(v -> connectGithub(ghIn.getText().toString().trim()));
+        ghCard.addView(ghBtn, lpM(-1, -2, 8));
+        pageInsert.addView(ghCard, lpM(-1, -2, 10));
 
         progress = new ProgressBar(this);
         progress.setVisibility(View.GONE);
@@ -3984,7 +4004,8 @@ public class MainActivity extends Activity {
     // tem nome, liga/desliga e última atualização. Formato antigo
     // (array de strings) continua lido e migrado na primeira gravação.
     static class Provider {
-        String name = "", url = ""; boolean enabled = true; long updatedAt = 0;
+        String name = "", url = "", kind = "url"; boolean enabled = true; long updatedAt = 0;
+        JSONObject fileShas = new JSONObject(); // v3.20 GitHub: caminho -> sha
     }
     java.util.List<Provider> loadProviders() {
         java.util.List<Provider> out = new ArrayList<>();
@@ -3999,6 +4020,9 @@ public class MainActivity extends Activity {
                     pr.name = j.optString("name", "");
                     pr.enabled = j.optBoolean("enabled", true);
                     pr.updatedAt = j.optLong("updatedAt", 0);
+                    pr.kind = j.optString("kind", "url");
+                    JSONObject fs = j.optJSONObject("fileShas");
+                    if (fs != null) pr.fileShas = fs;
                 } else pr.url = a.optString(i, "");
                 if (pr.url.isEmpty()) continue;
                 boolean dup = false;
@@ -4024,6 +4048,7 @@ public class MainActivity extends Activity {
                 JSONObject j = new JSONObject();
                 j.put("name", pr.name); j.put("url", pr.url);
                 j.put("enabled", pr.enabled); j.put("updatedAt", pr.updatedAt);
+                j.put("kind", pr.kind); j.put("fileShas", pr.fileShas);
                 a.put(j);
             }
             prefs.edit().putString("savedLists", a.toString()).apply();
@@ -4081,7 +4106,7 @@ public class MainActivity extends Activity {
             String upd = pr.updatedAt == 0 ? "nunca atualizada"
                     : "atualizada " + new java.text.SimpleDateFormat("dd/MM HH:mm", Locale.ROOT)
                             .format(new java.util.Date(pr.updatedAt));
-            card.addView(tv(maskUrl(pr.url) + "\n" + upd, 13, MUTED));
+            card.addView(tv(("github".equals(pr.kind) ? "GitHub · " : "") + maskUrl(pr.url) + "\n" + upd, 13, MUTED));
             CheckBox en = new CheckBox(this);
             en.setText("Atualizar automaticamente");
             en.setTextColor(TEXT); en.setTextSize(15);
@@ -4144,9 +4169,11 @@ public class MainActivity extends Activity {
     }
     void refreshSavedLists(boolean manual) { refreshSavedLists(manual, null); }
     void refreshSavedLists(boolean manual, String onlyUrl) {
-        java.util.List<String> urls = new ArrayList<>();
+        java.util.List<Provider> targets = new ArrayList<>();
         for (Provider pr : loadProviders())
-            if (onlyUrl != null ? pr.url.equals(onlyUrl) : pr.enabled) urls.add(pr.url);
+            if (onlyUrl != null ? pr.url.equals(onlyUrl) : pr.enabled) targets.add(pr);
+        java.util.List<String> urls = new ArrayList<>();
+        for (Provider pr : targets) urls.add(pr.url);
         if (urls.isEmpty()) {
             if (manual) toast("Nenhuma lista por link guardada ainda");
             updateSavedListsUi(); return;
@@ -4158,7 +4185,18 @@ public class MainActivity extends Activity {
         log("Listas salvas: atualizando " + urls.size() + " lista(s)" + (manual ? " (manual)" : " (automático)"));
         new Thread(() -> {
             long novosTotal = 0, parsedTotal = 0; int ok = 0, fail = 0;
-            for (String url : urls) {
+            for (Provider target : targets) {
+                String url = target.url;
+                if ("github".equals(target.kind)) {
+                    try {
+                        long[] res = refreshGithubProvider(target);
+                        ok++; parsedTotal += res[0]; novosTotal += res[1];
+                    } catch (Exception e) {
+                        fail++;
+                        log("GitHub: ERRO em " + maskUrl(url) + ": " + humanError(e));
+                    }
+                    continue;
+                }
                 // sempre somando/dedupe, sem filtro de nomes e sem substituir
                 ImportSession session = new ImportSession(false, null);
                 try {
@@ -4201,6 +4239,147 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+
+    // ---------- v3.20 provedor GitHub genérico ----------
+    // Só repositório/pasta/arquivo que o usuário cola. API pública do
+    // GitHub lista .m3u/.m3u8; sha de cada arquivo decide o que baixar
+    // de novo. Nenhum repositório embutido ou indicado.
+    void connectGithub(String raw) {
+        if (raw == null || raw.isEmpty()) { toast("Cola o link do GitHub primeiro"); return; }
+        String url = raw;
+        if (!url.toLowerCase().startsWith("http")) url = "https://" + url;
+        try { parseGithubUrl(url); }
+        catch (Exception e) { toast("Link do GitHub não reconhecido"); log("GitHub: link inválido: " + e.getMessage()); return; }
+        java.util.List<Provider> all = loadProviders();
+        Provider found = null;
+        for (Provider pr : all) if (pr.url.equals(url)) found = pr;
+        if (found == null) {
+            found = new Provider();
+            found.url = url; found.kind = "github";
+            try { String[] g = parseGithubUrl(url); found.name = g[0] + "/" + g[1]; }
+            catch (Exception e) { found.name = "GitHub"; }
+            all.add(found); saveProviders(all);
+            log("GitHub: provedor '" + found.name + "' conectado: " + maskUrl(url));
+        }
+        updateSavedListsUi();
+        refreshSavedLists(true, url);
+    }
+    // devolve {owner, repo, ref(ou ""), path(ou ""), isFile}
+    String[] parseGithubUrl(String url) throws Exception {
+        URL u = new URL(url);
+        String host = u.getHost().toLowerCase();
+        String[] seg = u.getPath().split("/");
+        java.util.List<String> parts = new ArrayList<>();
+        for (String x : seg) if (!x.isEmpty()) parts.add(java.net.URLDecoder.decode(x, "UTF-8"));
+        if (host.equals("raw.githubusercontent.com")) {
+            if (parts.size() < 4) throw new IOException("link raw incompleto");
+            return new String[]{parts.get(0), parts.get(1), parts.get(2),
+                    String.join("/", parts.subList(3, parts.size())), "file"};
+        }
+        if (!host.equals("github.com") && !host.equals("www.github.com"))
+            throw new IOException("não é link do GitHub");
+        if (parts.size() < 2) throw new IOException("falta dono/repositório");
+        String repo = parts.get(1).replaceAll("\\.git$", "");
+        if (parts.size() == 2) return new String[]{parts.get(0), repo, "", "", ""};
+        String mode = parts.get(2);
+        if ((mode.equals("tree") || mode.equals("blob")) && parts.size() >= 4) {
+            String path = parts.size() > 4 ? String.join("/", parts.subList(4, parts.size())) : "";
+            return new String[]{parts.get(0), repo, parts.get(3), path,
+                    mode.equals("blob") ? "file" : ""};
+        }
+        throw new IOException("formato de link não suportado");
+    }
+    String githubApi(String apiUrl) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(apiUrl).openConnection();
+        c.setConnectTimeout(20000); c.setReadTimeout(30000);
+        c.setRequestProperty("User-Agent", "LumeTV v" + VERSION);
+        c.setRequestProperty("Accept", "application/vnd.github+json");
+        int code = c.getResponseCode();
+        if (code == 403 || code == 429) { c.disconnect();
+            throw new IOException("GitHub limitou as consultas por agora (HTTP " + code + "); tenta mais tarde"); }
+        if (code < 200 || code >= 300) { c.disconnect();
+            throw new IOException("GitHub respondeu HTTP " + code + " (repositório público?)"); }
+        String body = readAll(c.getInputStream(), 8 * 1024 * 1024);
+        c.disconnect();
+        return body;
+    }
+    static String encPath(String p) {
+        StringBuilder b = new StringBuilder();
+        for (String x : p.split("/")) {
+            if (b.length() > 0) b.append('/');
+            try { b.append(java.net.URLEncoder.encode(x, "UTF-8").replace("+", "%20")); }
+            catch (Exception e) { b.append(x); }
+        }
+        return b.toString();
+    }
+    // devolve {canaisLidos, novos}
+    long[] refreshGithubProvider(Provider pr) throws Exception {
+        String[] g = parseGithubUrl(pr.url);
+        String owner = g[0], repo = g[1], ref = g[2], path = g[3];
+        boolean isFile = "file".equals(g[4]);
+        if (ref.isEmpty()) {
+            JSONObject info = new JSONObject(githubApi(
+                    "https://api.github.com/repos/" + owner + "/" + repo));
+            ref = info.optString("default_branch", "main");
+        }
+        // lista arquivos .m3u/.m3u8 com sha
+        java.util.List<String[]> files = new ArrayList<>(); // {path, sha}
+        if (isFile) {
+            JSONObject j = new JSONObject(githubApi("https://api.github.com/repos/"
+                    + owner + "/" + repo + "/contents/" + encPath(path) + "?ref=" + ref));
+            files.add(new String[]{path, j.optString("sha", "")});
+        } else {
+            JSONObject tree = new JSONObject(githubApi("https://api.github.com/repos/"
+                    + owner + "/" + repo + "/git/trees/" + ref + "?recursive=1"));
+            JSONArray arr = tree.optJSONArray("tree");
+            if (arr != null) for (int i = 0; i < arr.length() && files.size() < 50; i++) {
+                JSONObject e = arr.optJSONObject(i);
+                if (e == null || !"blob".equals(e.optString("type"))) continue;
+                String fp = e.optString("path", "");
+                String low = fp.toLowerCase();
+                if (!low.endsWith(".m3u") && !low.endsWith(".m3u8")) continue;
+                if (!path.isEmpty() && !fp.startsWith(path + "/") && !fp.equals(path)) continue;
+                files.add(new String[]{fp, e.optString("sha", "")});
+            }
+            if (tree.optBoolean("truncated", false))
+                log("GitHub: árvore do repositório truncada pela API; peguei os primeiros arquivos");
+        }
+        if (files.isEmpty()) throw new IOException("nenhum arquivo .m3u/.m3u8 encontrado nesse link");
+        log("GitHub: " + owner + "/" + repo + "@" + ref + " — " + files.size() + " arquivo(s) de lista");
+        long parsed = 0, novos = 0; int changed = 0, same = 0;
+        for (String[] f : files) {
+            if (!f[1].isEmpty() && f[1].equals(pr.fileShas.optString(f[0], ""))) {
+                same++; log("GitHub: " + f[0] + " sem mudança (sha igual), pulando");
+                continue;
+            }
+            String raw = "https://raw.githubusercontent.com/" + owner + "/" + repo
+                    + "/" + ref + "/" + encPath(f[0]);
+            ImportSession session = new ImportSession(false, null);
+            try {
+                ParseResult r = downloadParse(raw, session);
+                if (r.hlsStream && r.extinf == 0 && session.parsed == 0)
+                    session.onChannel(new Ch(guessName(raw, 1), "Direto", raw));
+                session.finish();
+                parsed += session.parsed; novos += session.novos; changed++;
+                pr.fileShas.put(f[0], f[1]);
+                log("GitHub: " + f[0] + " atualizado — " + session.parsed + " canais lidos, "
+                        + session.novos + " novos");
+            } catch (Exception e) {
+                try { session.finish(); } catch (Exception ignored) {}
+                log("GitHub: ERRO em " + f[0] + ": " + humanError(e));
+            }
+        }
+        // persiste shas + data no provedor guardado
+        java.util.List<Provider> cur = loadProviders();
+        for (Provider x : cur) if (x.url.equals(pr.url)) {
+            x.fileShas = pr.fileShas; x.updatedAt = System.currentTimeMillis();
+        }
+        saveProviders(cur);
+        log("GitHub: " + changed + " arquivo(s) atualizado(s), " + same + " sem mudança, "
+                + novos + " canais novos");
+        return new long[]{parsed, novos};
+    }
+
     // ---------- v3.19 backup/sincronização por arquivo ----------
     String buildBackupJson() throws Exception {
         JSONObject root = new JSONObject();
@@ -4210,6 +4389,7 @@ public class MainActivity extends Activity {
         for (Provider pr : loadProviders()) {
             JSONObject j = new JSONObject();
             j.put("name", pr.name); j.put("url", pr.url); j.put("enabled", pr.enabled);
+            j.put("kind", pr.kind); j.put("fileShas", pr.fileShas);
             provs.put(j);
         }
         root.put("providers", provs);
@@ -4257,6 +4437,9 @@ public class MainActivity extends Activity {
             pr.url = url;
             pr.name = j.optString("name", providerName(url, all.size() + 1));
             pr.enabled = j.optBoolean("enabled", true);
+            pr.kind = j.optString("kind", "url");
+            JSONObject fs = j.optJSONObject("fileShas");
+            if (fs != null) pr.fileShas = fs;
             all.add(pr); newProv++;
         }
         saveProviders(all);
